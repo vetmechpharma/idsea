@@ -51,8 +51,16 @@ export default function PublicNavbar() {
   const orgShort = pc?.org_short || '';
   const regNumber = aboutPc.cert_reg_number || '';
 
-  // Build nav from DB only (wait for API data to avoid flash of default content)
-  const rawMenu = (pc && pc.menu_items && pc.menu_items.length > 0) ? pc.menu_items : (pc === null ? [] : DEFAULT_NAV);
+  // Build nav from DB, auto-merge any new DEFAULT_NAV entries missing from saved menu
+  let rawMenu;
+  if (pc && pc.menu_items && pc.menu_items.length > 0) {
+    const savedIds = new Set(pc.menu_items.map(m => m.id));
+    const savedPaths = new Set(pc.menu_items.map(m => m.to));
+    const missing = DEFAULT_NAV.filter(d => !savedIds.has(d.id) && !savedPaths.has(d.to));
+    rawMenu = [...pc.menu_items, ...missing];
+  } else {
+    rawMenu = pc === null ? [] : DEFAULT_NAV;
+  }
   const visibleMenu = rawMenu.filter(m => m.visible !== false).sort((a, b) => (a.order || 0) - (b.order || 0));
 
   // Group: top-level items + dropdown children
