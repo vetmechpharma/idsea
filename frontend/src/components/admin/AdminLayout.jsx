@@ -4,7 +4,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import {
   LayoutDashboard, Users, CreditCard, Calendar, Newspaper,
   Image, BookOpen, Mail, UserCheck, Award, BarChart3,
-  Settings, Shield, LogOut, Menu, X, FileText, SlidersHorizontal, MessageSquare, Crown, HardDrive, Building2, Bell
+  Settings, Shield, LogOut, Menu, X, FileText, SlidersHorizontal, MessageSquare, Crown, HardDrive, Building2, Bell, Archive
 } from 'lucide-react';
 
 const navItems = [
@@ -17,6 +17,7 @@ const navItems = [
   { path: '/admin/news', icon: Newspaper, label: 'Announcements', module: 'announcements' },
   { path: '/admin/gallery', icon: Image, label: 'Gallery', module: 'gallery' },
   { path: '/admin/publications', icon: BookOpen, label: 'Publications', module: 'publications' },
+  { path: '/admin/archives', icon: Archive, label: 'Archive & Timeline', module: 'archives' },
   { path: '/admin/journal', icon: BookOpen, label: 'Journal', module: 'publications' },
   { path: '/admin/email', icon: Mail, label: 'Email System', module: 'email' },
   { path: '/admin/email-templates', icon: FileText, label: 'Email Templates', module: 'email' },

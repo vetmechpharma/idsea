@@ -51,6 +51,8 @@ import BackupAdmin from './pages/admin/BackupAdmin';
 import JournalAdmin from './pages/admin/JournalAdmin';
 import SponsorsAdmin from './pages/admin/SponsorsAdmin';
 import PopupAdmin from './pages/admin/PopupAdmin';
+import ArchiveAdmin from './pages/admin/ArchiveAdmin';
+import ArchivePage from './pages/public/ArchivePage';
 import ScrollToTop from './components/ScrollToTop';
 
 const ProtectedRoute = ({ children }) => {
@@ -69,6 +71,7 @@ function App() {
         <Routes>
           <Route path="/" element={<HomePage />} />
           <Route path="/about" element={<AboutPage />} />
+          <Route path="/archive" element={<ArchivePage />} />
           <Route path="/members" element={<MembersPage />} />
           <Route path="/events" element={<EventsPage />} />
           <Route path="/journal" element={<JournalPage />} />
@@ -114,6 +117,7 @@ function App() {
             <Route path="roles" element={<RolesAdmin />} />
             <Route path="sponsors" element={<SponsorsAdmin />} />
             <Route path="popup" element={<PopupAdmin />} />
+            <Route path="archives" element={<ArchiveAdmin />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

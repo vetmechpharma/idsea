@@ -93,7 +93,7 @@ class AdminUser(BaseModel):
 
 ROLE_PERMISSIONS = {
     "super_admin": ["*"],
-    "admin": ["members", "events", "certificates", "cms", "email", "whatsapp", "payments", "gallery", "announcements", "publications", "executive"],
+    "admin": ["members", "events", "certificates", "cms", "email", "whatsapp", "payments", "gallery", "announcements", "publications", "executive", "archives"],
     "event_manager": ["events", "certificates", "gallery"],
 }
 
@@ -6495,6 +6495,141 @@ async def startup_event():
 @app.on_event("shutdown")
 async def shutdown_db_client():
     db_client.close()
+
+
+# =================== ARCHIVE / TIMELINE MODULE ===================
+
+ARCHIVE_CATEGORIES = ["company", "product", "innovation", "event", "achievement", "publication", "partnership", "announcement", "other"]
+ARCHIVE_ICONS = ["building", "medicine", "flask", "calendar", "trophy", "document", "handshake", "megaphone", "star", "custom"]
+ARCHIVE_STATUSES = ["draft", "published", "scheduled", "archived"]
+
+def _archive_slug(title: str) -> str:
+    import re as _r
+    slug = _r.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')
+    return slug[:80]
+
+@api_router.get("/admin/archives")
+async def admin_list_archives(year: Optional[str] = None, category: Optional[str] = None, status: Optional[str] = None, search: Optional[str] = None, admin=Depends(get_current_admin)):
+    query = {}
+    if year and year != "all": query["year"] = int(year)
+    if category and category != "all": query["category"] = category
+    if status and status != "all": query["status"] = status
+    if search:
+        query["$or"] = [
+            {"heading": {"$regex": search, "$options": "i"}},
+            {"short_description": {"$regex": search, "$options": "i"}},
+            {"category": {"$regex": search, "$options": "i"}},
+        ]
+    archives = await db.archives.find(query, {"_id": 0}).sort([("year", -1), ("month", -1), ("date", -1)]).to_list(1000)
+    return archives
+
+@api_router.post("/admin/archives")
+async def admin_create_archive(data: dict, admin=Depends(get_current_admin)):
+    archive = {
+        "id": str(uuid.uuid4()),
+        "year": int(data.get("year", datetime.now().year)),
+        "month": int(data.get("month", datetime.now().month)),
+        "date": int(data.get("date", datetime.now().day)),
+        "category": data.get("category", "company"),
+        "icon": data.get("icon", "building"),
+        "heading": data.get("heading", ""),
+        "short_description": data.get("short_description", ""),
+        "content": data.get("content", ""),
+        "featured_image": data.get("featured_image", ""),
+        "gallery": data.get("gallery", []),
+        "video_url": data.get("video_url", ""),
+        "attachments": data.get("attachments", []),
+        "buttons": data.get("buttons", []),
+        "status": data.get("status", "draft"),
+        "featured": data.get("featured", False),
+        "show_on_homepage": data.get("show_on_homepage", False),
+        "seo_title": data.get("seo_title", ""),
+        "meta_description": data.get("meta_description", ""),
+        "seo_keywords": data.get("seo_keywords", ""),
+        "slug": data.get("slug", "") or _archive_slug(data.get("heading", "")),
+        "social_share_image": data.get("social_share_image", ""),
+        "publish_date": data.get("publish_date", ""),
+        "expiry_date": data.get("expiry_date", ""),
+        "created_by": admin.get("username", ""),
+        "created_at": now_iso(),
+        "updated_at": now_iso(),
+        "order": data.get("order", 0),
+    }
+    await db.archives.insert_one(dict(archive))
+    archive.pop("_id", None)
+    return archive
+
+@api_router.get("/admin/archives/{archive_id}")
+async def admin_get_archive(archive_id: str, admin=Depends(get_current_admin)):
+    a = await db.archives.find_one({"id": archive_id}, {"_id": 0})
+    if not a: raise HTTPException(404, "Archive not found")
+    return a
+
+@api_router.put("/admin/archives/{archive_id}")
+async def admin_update_archive(archive_id: str, data: dict, admin=Depends(get_current_admin)):
+    update = {k: v for k, v in data.items() if k not in ("id", "_id")}
+    update["updated_at"] = now_iso()
+    if "heading" in update and not update.get("slug"):
+        update["slug"] = _archive_slug(update["heading"])
+    await db.archives.update_one({"id": archive_id}, {"$set": update})
+    return {"message": "Archive updated"}
+
+@api_router.delete("/admin/archives/{archive_id}")
+async def admin_delete_archive(archive_id: str, admin=Depends(get_current_admin)):
+    await db.archives.delete_one({"id": archive_id})
+    return {"message": "Archive deleted"}
+
+@api_router.post("/admin/archives/{archive_id}/duplicate")
+async def admin_duplicate_archive(archive_id: str, admin=Depends(get_current_admin)):
+    orig = await db.archives.find_one({"id": archive_id}, {"_id": 0})
+    if not orig: raise HTTPException(404, "Archive not found")
+    dup = dict(orig)
+    dup["id"] = str(uuid.uuid4())
+    dup["heading"] = f"{orig['heading']} (Copy)"
+    dup["slug"] = _archive_slug(dup["heading"])
+    dup["status"] = "draft"
+    dup["created_at"] = now_iso()
+    dup["updated_at"] = now_iso()
+    await db.archives.insert_one(dict(dup))
+    dup.pop("_id", None)
+    return dup
+
+# Public archive endpoints
+@api_router.get("/public/archives")
+async def public_list_archives(year: Optional[str] = None, category: Optional[str] = None, search: Optional[str] = None):
+    query = {"status": "published"}
+    if year and year != "all":
+        try: query["year"] = int(year)
+        except: pass
+    if category and category != "all": query["category"] = category
+    if search:
+        query["$or"] = [
+            {"heading": {"$regex": search, "$options": "i"}},
+            {"short_description": {"$regex": search, "$options": "i"}},
+            {"category": {"$regex": search, "$options": "i"}},
+        ]
+    archives = await db.archives.find(query, {"_id": 0, "content": 0}).sort([("year", -1), ("month", -1), ("date", -1)]).to_list(500)
+    return archives
+
+@api_router.get("/public/archives/years")
+async def public_archive_years():
+    """Get distinct years that have published archives"""
+    pipeline = [
+        {"$match": {"status": "published"}},
+        {"$group": {"_id": "$year"}},
+        {"$sort": {"_id": -1}}
+    ]
+    result = await db.archives.aggregate(pipeline).to_list(100)
+    return [r["_id"] for r in result]
+
+@api_router.get("/public/archives/{slug_or_id}")
+async def public_get_archive(slug_or_id: str):
+    a = await db.archives.find_one({"slug": slug_or_id, "status": "published"}, {"_id": 0})
+    if not a:
+        a = await db.archives.find_one({"id": slug_or_id, "status": "published"}, {"_id": 0})
+    if not a: raise HTTPException(404, "Archive not found")
+    return a
+
 
 
 # Register API router LAST so all routes defined above are included.

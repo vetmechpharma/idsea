@@ -4,25 +4,30 @@
 React + TailwindCSS + Shadcn/UI + ReactQuill | FastAPI + Motor (MongoDB) + ReportLab | Ubuntu VPS + Nginx + Supervisor
 
 ## Completed Features (Latest)
-- **Session Aug 23, 2026 — Batch 2**:
-  - Sponsor Carousel moved below Growing Community, above CTA
-  - ScrollToTop on all page navigations (no more landing at bottom)
-  - YouTube & Instagram social icons fixed (fields added to CMSSettings model)
-  - International Advisory Board: admin tab + public section on EC Members page
-  - Homepage Popup: shows every refresh, title+button center-aligned
-  - Event editors (create + detail) upgraded to ReactQuill with Google Fonts (Inter, Poppins, Roboto, Playfair Display, Lora, Nunito, Open Sans)
-  - Certificate verify page: member data refreshed from latest DB record
-- **Session Aug 23, 2026 — Batch 1**: Footer icons white, map URL fix, cert data refresh, event image upload, sponsors CRUD, popup admin, advanced event editor
-- **Previous**: Student ID verification, cert & messaging overhaul, T&C, transaction mandatory, PDF flipbook, admin roles, student membership, WhatsApp, etc.
+- **Archive & Timeline Module (Aug 2026)**:
+  - Public /archive page: vertical alternating timeline, year badges, category pills, SVG icons, search+year+category filters, detail modal
+  - Admin /admin/archives: full CMS with ReactQuill editor, featured image, gallery, video, attachments, custom action buttons, SEO, publishing status
+  - Categories: company, product, innovation, event, achievement, publication, partnership, announcement
+  - Status: draft, published, scheduled, archived
+  - Added to public nav menu and admin sidebar
+- **Session Aug 23 Fixes**: Footer icons, map URL, cert data refresh, event image upload, sponsors, popup, advisory board, event editors, scroll-to-top, YouTube/Instagram CMS fields
+- **Previous**: Student ID verification, cert & messaging overhaul, T&C, PDF flipbook, admin roles, student membership, WhatsApp, etc.
 
 ## Admin Credentials
 - Super Admin: admin@idsea.org / Admin@123
 
 ## Key Architecture Notes
-- server.py ~6500 lines — all routes ABOVE `app.include_router(api_router)`
+- server.py ~6600 lines — all routes ABOVE `app.include_router(api_router)`
 - Reusable: PDFFlipbook, SponsorCarousel, HomepagePopup, ScrollToTop
-- Google Fonts loaded in index.html, Quill font CSS in index.css
-- Executive committee categories: founder, council, advisory
+- Collections: archives, sponsors, site_popup, certificate_records, members, cms_settings, executive_committee
+- Archive slugs auto-generated from heading
+
+## Key API Endpoints
+- `GET/POST/PUT/DELETE /api/admin/archives` — Archive CRUD
+- `POST /api/admin/archives/{id}/duplicate` — Duplicate archive entry
+- `GET /api/public/archives` — Public list (published only, filterable)
+- `GET /api/public/archives/years` — Distinct years
+- `GET /api/public/archives/{slug_or_id}` — Full detail
 
 ## Pending Tasks
 - P2: Server refactor into modules (routes/, models/, services/)

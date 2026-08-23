@@ -15,6 +15,7 @@ const DEFAULT_NAV = [
   { id: '12', label: 'Editorial Board', to: '/journal/editorial-board', type: 'internal', visible: true, order: 7, parent: 'journal' },
   { id: '13', label: 'Guidelines for Submission', to: '/journal/guidelines', type: 'internal', visible: true, order: 8, parent: 'journal' },
   { id: '7', label: 'Gallery', to: '/gallery', type: 'internal', visible: true, order: 6 },
+  { id: '14', label: 'Archive', to: '/archive', type: 'internal', visible: true, order: 6.5 },
   { id: '8', label: 'Verify Certificate', to: '/verify', type: 'internal', visible: true, order: 7 },
   { id: '9', label: 'Contact Us', to: '/contact', type: 'internal', visible: true, order: 8 },
   { id: '10', label: 'Join IDSEA', to: '/apply', type: 'internal', visible: true, order: 9 },

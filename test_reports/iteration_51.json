@@ -1,0 +1,37 @@
+{
+  "summary": "Iteration 51: Tested new Archive/Timeline module (backend + frontend). Backend: created /app/backend/tests/test_archive.py with 9 pytest tests — ALL PASS. Covered public listing (only published shown), public years distinct, admin list/create/get/update/duplicate/delete, verified duplicate has (Copy) suffix + draft status + not visible on public endpoint, and delete removes doc. Frontend Playwright: /archive public page loads with hero, search input, 2 year badges (2026, 2025), 4 timeline items alternating left/right with category badges, dates, headings, descriptions, and action button labels. Clicking a timeline card opens archive-detail-modal; close button dismisses it. Admin /admin/archives loads with add-archive-btn, filter bar (search+year+category+status), and table of 4 archives with edit/duplicate/toggle/delete actions. 'Add Archive' opens editor with heading, short desc, year/month/date, category, icon, ReactQuill rich text editor, Action Buttons section, Featured Image, Gallery, Video URL, Publishing sidebar (status/featured/homepage/publish/expiry). Admin sidebar shows 'Archive & Timeline' link, active on the page.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/admin/archives", "issue": "Field `date` is coerced via int(); passing an ISO date string (e.g. '2026-01-15') raises unhandled ValueError -> 500. Frontend uses day-of-month integer so contract is OK, but endpoint should validate with Pydantic or try/except and return 400."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Public navigation menu", "issue": "Archive link is defined in DEFAULT_NAV (id 14) but the public /archive page (and all pages) render the CMS-configured menu_items which do NOT include Archive. Result: end users have no visible nav entry to reach /archive unless they know the URL. Either seed 'Archive' into CMS page_config.menu_items or fall back to merging DEFAULT_NAV entries when a stable id is missing.", "affected_selectors": ["PublicNavbar menu"]}
+    ],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_archive.py",
+    "/app/test_reports/pytest/archive.xml"
+  ],
+  "action_items": [
+    "Add Archive entry to persisted CMS menu_items (or auto-merge DEFAULT_NAV entries by id) so the public navbar shows 'Archive'.",
+    "Harden POST/PUT /api/admin/archives to validate year/month/date via Pydantic and return 400 on bad input instead of 500."
+  ],
+  "critical_code_review_comments": [
+    "server.py admin_create_archive uses `dict` payload and blindly int()-casts year/month/date -> 500 on bad input. Prefer Pydantic model.",
+    "PublicNavbar merges CMS menu_items OR DEFAULT_NAV, but never merges missing new default entries into a saved menu. When you add a new default link (Archive), existing saved menus won't include it — a common upgrade footgun."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_archive.py"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "95%"},
+  "test_credentials": "admin@idsea.org / Admin@123",
+  "seed_data_creation": "Test created and cleaned up 1 TEST_ archive + its duplicate; no residual data.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Archive module fully verified. Backend tests at /app/backend/tests/test_archive.py (9 passing). Public data-testids: year-badge-{year}, timeline-item-{id}, archive-detail-modal. Admin data-testids: add-archive-btn, archive-heading, archive-year. Only remaining functional gap is that the public navbar does not surface 'Archive' unless the CMS menu is reset (DEFAULT_NAV is only used when saved menu_items is empty)."
+}
