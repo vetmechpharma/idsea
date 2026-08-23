@@ -122,7 +122,8 @@ export default function SponsorsAdmin() {
             <div className="form-group">
               <label className="form-label">Logo *</label>
               <FileUpload accept="image/*" label="Upload Logo" onUpload={(url) => setForm(f => ({ ...f, logo_url: url }))} />
-              {form.logo_url && <img src={form.logo_url.startsWith('/api') ? `${API.replace('/api', '')}${form.logo_url}` : form.logo_url} alt="" style={{ height: '50px', objectFit: 'contain', marginTop: '8px', borderRadius: '6px', border: '1px solid #e5e7eb', padding: '4px' }} />}
+              <p style={{ fontSize: '11px', color: '#9ca3af', marginTop: '4px' }}>Recommended: 400x200px PNG with transparent background. Max 2MB.</p>
+              {form.logo_url && <img src={form.logo_url.startsWith('/api') ? `${API.replace('/api', '')}${form.logo_url}` : form.logo_url} alt="" style={{ height: '60px', objectFit: 'contain', marginTop: '8px', borderRadius: '6px', border: '1px solid #e5e7eb', padding: '8px', background: '#fafbfc' }} />}
             </div>
             <div className="form-group"><label className="form-label">Website URL</label><input value={form.website_url} onChange={e => setForm(f => ({ ...f, website_url: e.target.value }))} className="form-input" placeholder="https://company.com" /></div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
