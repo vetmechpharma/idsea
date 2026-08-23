@@ -49,6 +49,8 @@ import CertificateDesigner from './pages/admin/CertificateDesigner';
 import EventDetailEditor from './pages/admin/EventDetailEditor';
 import BackupAdmin from './pages/admin/BackupAdmin';
 import JournalAdmin from './pages/admin/JournalAdmin';
+import SponsorsAdmin from './pages/admin/SponsorsAdmin';
+import PopupAdmin from './pages/admin/PopupAdmin';
 
 const ProtectedRoute = ({ children }) => {
   const { admin } = useAuth();
@@ -108,6 +110,8 @@ function App() {
             <Route path="backup" element={<BackupAdmin />} />
             <Route path="journal" element={<JournalAdmin />} />
             <Route path="roles" element={<RolesAdmin />} />
+            <Route path="sponsors" element={<SponsorsAdmin />} />
+            <Route path="popup" element={<PopupAdmin />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

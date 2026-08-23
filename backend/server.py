@@ -523,6 +523,7 @@ class CMSSettings(BaseModel):
     byelaws_pdf_url: Optional[str] = ""
     document_pdfs: Optional[list] = Field(default_factory=list)  # [{id, title, url, page}]
     terms_conditions: Optional[str] = ""
+    map_embed_url: Optional[str] = ""
 
 
 # =================== AUTH UTILS ===================
@@ -4166,16 +4167,101 @@ async def download_certificate(cert_id: str):
     data["certificate_id"] = cert_id
     site_url = await _get_site_url()
     data["_site_url"] = site_url
-    # Enrich with member's current photo_url if not in stored data
-    if not data.get("photo_url") and rec.get("member_id"):
-        member = await db.members.find_one({"id": rec["member_id"]}, {"_id": 0, "photo_url": 1})
-        if member and member.get("photo_url"):
-            data["photo_url"] = member["photo_url"]
+    # Always refresh cert data from latest member record (admin may have edited name, photo, etc.)
+    if rec.get("member_id"):
+        member = await db.members.find_one({"id": rec["member_id"]}, {"_id": 0})
+        if member:
+            mtype = member.get("membership_type", "academic")
+            state = member.get("state", "") or member.get("permanent_address", {}).get("state", "")
+            data["name"] = _full_name(member)
+            data["email"] = member.get("email", "")
+            data["phone"] = member.get("phone", "")
+            data["qualification"] = member.get("qualification", "")
+            data["specialization"] = member.get("specialization", "")
+            data["organization"] = member.get("organization", "")
+            data["membership_type"] = _membership_label(mtype)
+            data["state"] = state
+            data["country"] = member.get("country", "India")
+            data["photo_url"] = member.get("photo_url", "")
+            data["membership_id"] = member.get("membership_id", data.get("membership_id", ""))
+            if member.get("validity_start"):
+                try: data["validity_start"] = datetime.fromisoformat(member["validity_start"].replace("Z","+00:00")).strftime("%d/%m/%Y")
+                except: pass
+            if member.get("validity_end"):
+                try: data["validity_end"] = datetime.fromisoformat(member["validity_end"].replace("Z","+00:00")).strftime("%d/%m/%Y")
+                except: pass
     pdf = generate_template_pdf(tpl, data, cert_id=cert_id)
     fn = f"certificate_{cert_id}.pdf"
     return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
                              headers={"Content-Disposition": f'attachment; filename="{fn}"'})
 
+
+
+# =================== CORPORATE SPONSORS & LOGOS ===================
+
+@api_router.get("/admin/sponsors")
+async def admin_get_sponsors(admin=Depends(get_current_admin)):
+    return await db.sponsors.find({}, {"_id": 0}).sort("order", 1).to_list(500)
+
+@api_router.post("/admin/sponsors")
+async def admin_create_sponsor(data: dict, admin=Depends(get_current_admin)):
+    sponsor = {
+        "id": str(uuid.uuid4()),
+        "name": data.get("name", ""),
+        "logo_url": data.get("logo_url", ""),
+        "website_url": data.get("website_url", ""),
+        "tier": data.get("tier", "corporate"),
+        "event_id": data.get("event_id", ""),
+        "heading": data.get("heading", ""),
+        "order": data.get("order", 0),
+        "enabled": True,
+        "created_at": now_iso()
+    }
+    await db.sponsors.insert_one(dict(sponsor))
+    sponsor.pop("_id", None)
+    return sponsor
+
+@api_router.put("/admin/sponsors/{sponsor_id}")
+async def admin_update_sponsor(sponsor_id: str, data: dict, admin=Depends(get_current_admin)):
+    update = {k: v for k, v in data.items() if k != "id"}
+    update["updated_at"] = now_iso()
+    await db.sponsors.update_one({"id": sponsor_id}, {"$set": update})
+    return {"message": "Sponsor updated"}
+
+@api_router.delete("/admin/sponsors/{sponsor_id}")
+async def admin_delete_sponsor(sponsor_id: str, admin=Depends(get_current_admin)):
+    await db.sponsors.delete_one({"id": sponsor_id})
+    return {"message": "Sponsor deleted"}
+
+@api_router.get("/public/sponsors")
+async def public_get_sponsors(event_id: Optional[str] = None):
+    query = {"enabled": True}
+    if event_id:
+        query["event_id"] = event_id
+    else:
+        query["$or"] = [{"event_id": ""}, {"event_id": None}, {"event_id": {"$exists": False}}]
+    return await db.sponsors.find(query, {"_id": 0}).sort("order", 1).to_list(500)
+
+
+# =================== HOMEPAGE POPUP ===================
+
+@api_router.get("/admin/popup")
+async def admin_get_popup(admin=Depends(get_current_admin)):
+    popup = await db.site_popup.find_one({}, {"_id": 0})
+    return popup or {}
+
+@api_router.put("/admin/popup")
+async def admin_update_popup(data: dict, admin=Depends(get_current_admin)):
+    data["updated_at"] = now_iso()
+    await db.site_popup.update_one({}, {"$set": data}, upsert=True)
+    return {"message": "Popup updated"}
+
+@api_router.get("/public/popup")
+async def public_get_popup():
+    popup = await db.site_popup.find_one({}, {"_id": 0})
+    if not popup or not popup.get("enabled"):
+        return None
+    return popup
 
 
 # =================== MEMBER EXPORT ===================

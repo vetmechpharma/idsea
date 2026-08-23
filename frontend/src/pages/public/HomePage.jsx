@@ -6,6 +6,8 @@ import 'slick-carousel/slick/slick.css';
 import 'slick-carousel/slick/slick-theme.css';
 import PublicNavbar from '../../components/public/PublicNavbar';
 import PublicFooter from '../../components/public/PublicFooter';
+import SponsorCarousel from '../../components/SponsorCarousel';
+import HomepagePopup from '../../components/HomepagePopup';
 import { Calendar, Users, BookOpen, ArrowRight, Award, FlaskConical, ChevronLeft, ChevronRight, GraduationCap, Briefcase, Building2, Globe } from 'lucide-react';
 import SEOHead from '../../components/SEOHead';
 
@@ -169,6 +171,7 @@ export default function HomePage() {
   return (
     <div style={{ background: 'white' }}>
       <SEOHead page="home" fallback={{ title: 'IDSEA - Indian Dairy Scientists and Entrepreneurs Association', description: 'Join IDSEA - India\'s premier platform for dairy scientists, academicians, technologists and entrepreneurs.' }} />
+      <HomepagePopup />
       <PublicNavbar />
       {renderHero()}
 
@@ -451,6 +454,13 @@ export default function HomePage() {
               fontFamily: 'Poppins, sans-serif', fontSize: '15px', border: '1px solid rgba(255,255,255,0.3)'
             }}>Contact Us</Link>
           </div>
+        </div>
+      </section>
+
+      {/* Corporate Members / Sponsors */}
+      <section style={{ background: 'white', borderTop: '1px solid #e8edf2' }}>
+        <div style={{ maxWidth: '1200px', margin: '0 auto', padding: '0 24px' }}>
+          <SponsorCarousel fallbackHeading="Our Corporate Members" />
         </div>
       </section>
 

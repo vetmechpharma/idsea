@@ -4,7 +4,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import {
   LayoutDashboard, Users, CreditCard, Calendar, Newspaper,
   Image, BookOpen, Mail, UserCheck, Award, BarChart3,
-  Settings, Shield, LogOut, Menu, X, FileText, SlidersHorizontal, MessageSquare, Crown, HardDrive
+  Settings, Shield, LogOut, Menu, X, FileText, SlidersHorizontal, MessageSquare, Crown, HardDrive, Building2, Bell
 } from 'lucide-react';
 
 const navItems = [
@@ -13,6 +13,7 @@ const navItems = [
   { path: '/admin/membership-plans', icon: Crown, label: 'Membership Plans', module: 'members' },
   { path: '/admin/payments', icon: CreditCard, label: 'Payments', module: 'payments' },
   { path: '/admin/events', icon: Calendar, label: 'Events', module: 'events' },
+  { path: '/admin/sponsors', icon: Building2, label: 'Sponsors & Logos', module: 'cms' },
   { path: '/admin/news', icon: Newspaper, label: 'Announcements', module: 'announcements' },
   { path: '/admin/gallery', icon: Image, label: 'Gallery', module: 'gallery' },
   { path: '/admin/publications', icon: BookOpen, label: 'Publications', module: 'publications' },
@@ -24,6 +25,7 @@ const navItems = [
   { path: '/admin/reports', icon: BarChart3, label: 'Reports', module: '*' },
   { path: '/admin/cms', icon: Settings, label: 'CMS Settings', module: 'cms' },
   { path: '/admin/sliders', icon: SlidersHorizontal, label: 'Slider Management', module: 'cms' },
+  { path: '/admin/popup', icon: Bell, label: 'Homepage Popup', module: 'cms' },
   { path: '/admin/payment-settings', icon: CreditCard, label: 'Payment Settings', module: 'payments' },
   { path: '/admin/whatsapp', icon: MessageSquare, label: 'WhatsApp', module: 'whatsapp' },
   { path: '/admin/whatsapp-templates', icon: FileText, label: 'WA Templates', module: 'whatsapp' },

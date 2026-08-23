@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom';
 import axios from 'axios';
 import PublicNavbar from '../../components/public/PublicNavbar';
 import PublicFooter from '../../components/public/PublicFooter';
+import SponsorCarousel from '../../components/SponsorCarousel';
 import SEOHead from '../../components/SEOHead';
 import {
   Calendar, MapPin, Clock, Download, ArrowRight, ArrowLeft,
@@ -599,6 +600,13 @@ export default function EventDetailPage() {
           </div>
         </section>
       )}
+
+      {/* Event Sponsors */}
+      <section style={{ background: 'white', borderTop: '1px solid #e8edf2' }}>
+        <div style={{ maxWidth: '1200px', margin: '0 auto', padding: '0 24px' }}>
+          <SponsorCarousel eventId={event?.id} fallbackHeading="Event Sponsors" />
+        </div>
+      </section>
 
       <PublicFooter />
     </div>

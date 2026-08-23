@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { Plus, Edit3, Trash2, Save, X, Calendar, MapPin, Eye, EyeOff, ChevronDown, ChevronUp, Hotel, Users, Upload, Image, FileText, ExternalLink, ClipboardList } from 'lucide-react';
+import ReactQuill from 'react-quill-new';
+import 'react-quill-new/dist/quill.snow.css';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -264,7 +266,24 @@ export default function EventsAdmin() {
                       <input value={form.venue_map_link} onChange={e => setForm(f => ({ ...f, venue_map_link: e.target.value }))} className="form-input" placeholder="https://maps.google.com/..." data-testid="venue-map-link" />
                     </div>
                   </div>
-                  <div className="form-group"><label className="form-label">Description</label><textarea value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} className="form-input" rows={3} /></div>
+                  <div className="form-group"><label className="form-label">Description (Rich Editor)</label>
+                    <ReactQuill value={form.description || ''} onChange={val => setForm(f => ({ ...f, description: val }))} theme="snow"
+                      style={{ background: 'white', borderRadius: '8px' }}
+                      modules={{ toolbar: [
+                        [{ 'header': [1, 2, 3, 4, false] }],
+                        [{ 'font': [] }],
+                        ['bold', 'italic', 'underline', 'strike'],
+                        [{ 'color': [] }, { 'background': [] }],
+                        [{ 'list': 'ordered' }, { 'list': 'bullet' }],
+                        [{ 'align': [] }],
+                        ['blockquote', 'code-block'],
+                        ['link', 'image'],
+                        [{ 'indent': '-1' }, { 'indent': '+1' }],
+                        ['clean']
+                      ]}}
+                      placeholder="Event description with formatting, images, colors..."
+                    />
+                  </div>
 
                   {/* Event Image Upload */}
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginTop: '8px' }}>
@@ -280,7 +299,7 @@ export default function EventsAdmin() {
                             const fd = new FormData(); fd.append('file', file);
                             try {
                               const r = await axios.post(`${API}/public/upload-photo`, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
-                              setForm(f => ({ ...f, image_url: r.data.url }));
+                              setForm(f => ({ ...f, image_url: r.data.file_url || r.data.url }));
                             } catch { alert('Image upload failed'); }
                             setUploadingImage(false);
                           };

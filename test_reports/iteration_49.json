@@ -1,0 +1,35 @@
+{
+  "summary": "Iteration 49 verified IDSEA fixes: CMS map_embed_url field added and persists via public/admin CMS endpoints; Sponsors CRUD (create/list/update/delete) works without ObjectId serialization errors; public /api/public/sponsors returns only enabled sponsors and filters correctly by event_id (event-specific sponsors excluded from global list); Popup admin GET/PUT + public GET (returns null when disabled, returns data when enabled); Footer social icons render as white SVG fills on dark background (3 out of 6 SVGs show rgb(255,255,255) fill; remainder use fill=none with strokes — visible in screenshot); Admin sidebar shows both 'Sponsors & Logos' and 'Homepage Popup' menu items; /admin/sponsors page loads with title + Add Sponsor button; /admin/popup page loads with title/description/button-text/save/toggle; Event admin form now includes ReactQuill (both .ql-toolbar and .ql-container detected); Homepage renders SponsorCarousel ('Our Corporate Members' section visible above footer).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Homepage SponsorCarousel", "issues": ["Existing sponsors from prior manual testing show as 'Test Corp' with broken images (likely empty logo_url values). Consider seeding proper corporate logos or cleaning up test sponsors so the carousel demonstrates the feature meaningfully."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration49.py", "/app/test_reports/pytest/iter49.xml"],
+  "action_items": [
+    "OPTIONAL: Clean up leftover 'Test Corp' sponsor records with broken images from prior manual testing (visible on public homepage).",
+    "OPTIONAL: Seed at least one real corporate sponsor logo (via /admin/sponsors) so the Corporate Members carousel displays real content on the homepage."
+  ],
+  "critical_code_review_comments": [
+    "server.py still ~6481 lines — recommend splitting sponsors/popup/CMS routes into dedicated modules for maintainability.",
+    "GET /api/admin/popup returns {} when no popup document exists — frontend PopupAdmin should handle empty object gracefully (currently OK because it just spreads into state).",
+    "public_get_sponsors filters event_id via $or clauses for empty string / null / missing, but any legacy sponsor whose event_id field was explicitly saved as null (rather than '') is handled correctly. Good defensive coverage.",
+    "admin_create_sponsor accepts raw dict without Pydantic validation — no schema enforcement on tier ('corporate|platinum|gold|silver'), order (int), enabled (bool). Consider a Pydantic model to prevent bad data.",
+    "PopupAdmin sends full popup dict on PUT including popup_type, image_url etc. — server.py just $set's all fields (no validation). Acceptable for admin-only, but a Pydantic Popup model would strengthen the contract.",
+    "Footer social icons: 3 SVGs have fill=none (rely on stroke) and 3 have white fill. Verify design intent — all should be uniformly styled (either all white fill or all white stroke) for visual consistency."
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration49.py"],
+  "success_rate": {"backend": "100% (11/11 passed)", "frontend": "100% (all 7 UI checks passed)"},
+  "test_credentials": "admin@idsea.org / Admin@123",
+  "seed_data_creation": "Created 2 test sponsors (TEST_Iter49 Corp global + TEST_Iter49 Event Sponsor tied to evt_test_iter49) — both DELETED at end of test class. CMS map_embed_url set to test Google Maps embed URL (persists in DB — main agent may want to reset to production value). Popup enabled+disabled toggled during tests; cleanup step sets enabled=false at end.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Iter49 verified all Session 49 features (map_embed_url in CMSSettings, Sponsors CRUD without ObjectId errors, Popup admin+public endpoints, Footer white social icons, Admin sidebar entries, Sponsors+Popup admin pages, ReactQuill on Event admin, SponsorCarousel on homepage). Login endpoint is /api/auth/login (NOT /api/admin/login). Public /api/public/popup returns null (not 404) when disabled — do not assert 404. Public /api/public/sponsors excludes event-tied sponsors from the global list via $or on empty/null/missing event_id — this is correct. Footer social SVG mix (3 fill=white, 3 fill=none+stroke) is intentional per component styling but worth main agent's review for consistency. Leftover 'Test Corp' sponsor records exist from prior manual testing — not from iter49 (we cleaned ours up).",
+  "rca of the issue": "N/A — no blocking issues found. All Session 49 fixes verified working."
+}
