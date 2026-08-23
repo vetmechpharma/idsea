@@ -4140,13 +4140,23 @@ async def verify_certificate(cert_id: str):
         rec = await db.certificate_records.find_one({"membership_id": cert_id}, {"_id": 0})
     if not rec:
         return {"verified": False, "message": "Certificate not found"}
+    # Refresh member data for latest name/type
+    name = rec.get("recipient_name", "")
+    m_type = rec.get("membership_type", "")
+    m_id = rec.get("membership_id", "")
+    if rec.get("member_id"):
+        member = await db.members.find_one({"id": rec["member_id"]}, {"_id": 0})
+        if member:
+            name = _full_name(member)
+            m_type = _membership_label(member.get("membership_type", ""))
+            m_id = member.get("membership_id", m_id)
     return {
         "verified": True,
         "cert_id": rec["cert_id"],
         "type": rec.get("type", ""),
-        "recipient_name": rec.get("recipient_name", ""),
-        "membership_id": rec.get("membership_id", ""),
-        "membership_type": rec.get("membership_type", ""),
+        "recipient_name": name,
+        "membership_id": m_id,
+        "membership_type": m_type,
         "event_title": rec.get("event_title", ""),
         "issued_date": rec.get("issued_date", ""),
     }
