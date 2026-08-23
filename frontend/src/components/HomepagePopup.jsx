@@ -10,32 +10,22 @@ export default function HomepagePopup() {
   const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
-    // Check if already dismissed in this session
-    const dismissedAt = sessionStorage.getItem('popup_dismissed');
-    if (dismissedAt) { setDismissed(true); return; }
     axios.get(`${API}/public/popup`).then(r => {
       if (r.data && r.data.enabled) setPopup(r.data);
     }).catch(() => {});
   }, []);
-
-  const handleDismiss = () => {
-    setDismissed(true);
-    sessionStorage.setItem('popup_dismissed', Date.now());
-  };
 
   if (!popup || dismissed) return null;
 
   const imgSrc = popup.image_url?.startsWith('/api') ? `${BACKEND}${popup.image_url}` : popup.image_url;
 
   return (
-    <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 10000, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px', backdropFilter: 'blur(4px)' }} data-testid="homepage-popup" onClick={handleDismiss}>
+    <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 10000, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px', backdropFilter: 'blur(4px)' }} data-testid="homepage-popup" onClick={() => setDismissed(true)}>
       <div style={{ background: 'white', borderRadius: '20px', maxWidth: '560px', width: '100%', overflow: 'hidden', position: 'relative', boxShadow: '0 24px 48px rgba(0,0,0,0.2)', animation: 'popupSlide 0.3s ease' }} onClick={e => e.stopPropagation()}>
-        {/* Close button */}
-        <button onClick={handleDismiss} data-testid="popup-close" style={{ position: 'absolute', top: '12px', right: '12px', zIndex: 10, width: '32px', height: '32px', borderRadius: '50%', background: 'rgba(0,0,0,0.5)', color: 'white', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <button onClick={() => setDismissed(true)} data-testid="popup-close" style={{ position: 'absolute', top: '12px', right: '12px', zIndex: 10, width: '32px', height: '32px', borderRadius: '50%', background: 'rgba(0,0,0,0.5)', color: 'white', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <X size={16} />
         </button>
 
-        {/* Image/Video */}
         {popup.image_url && (
           <div style={{ width: '100%', maxHeight: '300px', overflow: 'hidden' }}>
             <img src={imgSrc} alt={popup.title || ''} style={{ width: '100%', height: 'auto', display: 'block', objectFit: 'cover' }} />
@@ -47,8 +37,7 @@ export default function HomepagePopup() {
           </div>
         )}
 
-        {/* Content */}
-        <div style={{ padding: '28px' }}>
+        <div style={{ padding: '28px', textAlign: 'center' }}>
           {popup.title && (
             <h2 style={{ fontFamily: 'Poppins, sans-serif', fontSize: '22px', fontWeight: 800, color: '#0c3c60', marginBottom: '12px', lineHeight: 1.3 }}>{popup.title}</h2>
           )}

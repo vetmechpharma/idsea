@@ -51,6 +51,7 @@ import BackupAdmin from './pages/admin/BackupAdmin';
 import JournalAdmin from './pages/admin/JournalAdmin';
 import SponsorsAdmin from './pages/admin/SponsorsAdmin';
 import PopupAdmin from './pages/admin/PopupAdmin';
+import ScrollToTop from './components/ScrollToTop';
 
 const ProtectedRoute = ({ children }) => {
   const { admin } = useAuth();
@@ -63,6 +64,7 @@ function App() {
     <HelmetProvider>
     <AuthProvider>
       <BrowserRouter>
+        <ScrollToTop />
         <CustomScripts />
         <Routes>
           <Route path="/" element={<HomePage />} />

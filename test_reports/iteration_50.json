@@ -1,0 +1,34 @@
+{
+  "summary": "Iteration 50 testing complete for IDSEA batch of fixes. Backend: created /app/backend/tests/test_iteration50.py with 4 pytest tests — all PASS (CMS returns youtube_url/instagram_url after persistence, PUT /api/admin/cms persists social URLs, GET /api/public/advisory-board returns list, admin can create advisory member and it appears on public endpoint). Frontend Playwright: verified ScrollToTop scrolls to top on route change (2000→0), homepage popup renders on every load (2 consecutive loads both show popup, no sessionStorage), popup content is textAlign:center (title/CTA button centered), Executive Committee admin exposes all 3 tabs (founder, council, advisory) with correct data-testids, EventsAdmin create form has ReactQuill toolbar with .ql-font font picker, EventDetailEditor has ReactQuill toolbar with 2 font pickers (font-family + font-size). EC Members public page loads without JS errors. HomePage code order confirmed: SponsorCarousel section (line 439) precedes CTA section (line 443). SponsorCarousel returns null when no sponsors exist in DB (expected behavior).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/public/cms", "issue": "Returns raw mongo doc — youtube_url/instagram_url keys only appear after PUT sets them. Consider always returning full CMSSettings model with defaults so frontend has stable schema."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration50.py",
+    "/app/test_reports/pytest/iter50.xml"
+  ],
+  "action_items": [
+    "Optional: make GET /api/public/cms always return default youtube_url/instagram_url (empty strings) via Pydantic model when DB doc lacks them, so frontend can always trust key presence."
+  ],
+  "critical_code_review_comments": [
+    "server.py public/cms endpoint returns raw mongo document instead of a validated Pydantic response model — schema drift risk when new fields are added.",
+    "SponsorCarousel returns null when no sponsors, which is fine, but consider showing a placeholder/skeleton for admins to know the section exists."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration50.py"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "admin@idsea.org / Admin@123",
+  "seed_data_creation": "Created and cleaned up one TEST_ advisory-board member during backend test. Toggled homepage popup active during test and restored to inactive.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All iteration-50 batch fixes verified. Backend test lives at /app/backend/tests/test_iteration50.py. Reusable checks: sponsor-carousel data-testid, tab-founder/council/advisory testids on /admin/executive, homepage-popup + popup-close + popup-cta-btn testids, edit-details-{eventId} link on /admin/events. If sponsor section position needs verification, seed a sponsor via /api/admin/sponsors first (currently returns empty)."
+}

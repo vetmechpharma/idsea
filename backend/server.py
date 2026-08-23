@@ -510,6 +510,8 @@ class CMSSettings(BaseModel):
     facebook_url: Optional[str] = ""
     twitter_url: Optional[str] = ""
     linkedin_url: Optional[str] = ""
+    youtube_url: Optional[str] = ""
+    instagram_url: Optional[str] = ""
     website_name: Optional[str] = "IDSEA"
     logo_url: Optional[str] = ""
     hero_title: Optional[str] = ""
@@ -1602,6 +1604,15 @@ async def get_public_founders():
         else:
             f["display_name"] = f.get("name", "")
     return founders
+
+
+@api_router.get("/public/advisory-board")
+async def get_public_advisory_board():
+    members = await db.executive_committee.find({"category": "advisory"}, {"_id": 0}).sort("order", 1).to_list(100)
+    for m in members:
+        prefix = m.get("prefix", "")
+        m["display_name"] = f"{prefix} {m.get('name', '')}".strip() if prefix else m.get("name", "")
+    return members
 
 
 @api_router.get("/public/cms")

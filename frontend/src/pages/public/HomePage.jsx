@@ -433,6 +433,13 @@ export default function HomePage() {
         </section>
       )}
 
+      {/* Corporate Members / Sponsors */}
+      <section style={{ background: 'white', borderTop: '1px solid #e8edf2' }}>
+        <div style={{ maxWidth: '1200px', margin: '0 auto', padding: '0 24px' }}>
+          <SponsorCarousel fallbackHeading="Our Corporate Members" />
+        </div>
+      </section>
+
       {/* CTA Section */}
       <section style={{ background: '#0c3c60', padding: '80px 24px', textAlign: 'center' }}>
         <div style={{ maxWidth: '640px', margin: '0 auto' }}>
@@ -454,13 +461,6 @@ export default function HomePage() {
               fontFamily: 'Poppins, sans-serif', fontSize: '15px', border: '1px solid rgba(255,255,255,0.3)'
             }}>Contact Us</Link>
           </div>
-        </div>
-      </section>
-
-      {/* Corporate Members / Sponsors */}
-      <section style={{ background: 'white', borderTop: '1px solid #e8edf2' }}>
-        <div style={{ maxWidth: '1200px', margin: '0 auto', padding: '0 24px' }}>
-          <SponsorCarousel fallbackHeading="Our Corporate Members" />
         </div>
       </section>
 

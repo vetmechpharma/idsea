@@ -4,6 +4,14 @@ import axios from 'axios';
 import { ArrowLeft, Save, Plus, Trash2, Loader2, Search, Image, X } from 'lucide-react';
 import { API } from '../../contexts/AuthContext';
 import { FileUpload } from '../../components/admin/FileUpload';
+import ReactQuill from 'react-quill-new';
+import 'react-quill-new/dist/quill.snow.css';
+
+// Register Google Fonts in Quill
+const Quill = ReactQuill.Quill;
+const Font = Quill.import('formats/font');
+Font.whitelist = ['inter', 'poppins', 'roboto', 'playfair-display', 'lora', 'nunito', 'open-sans', 'serif', 'monospace'];
+Quill.register(Font, true);
 
 const Section = ({ title, children }) => (
   <div className="admin-card" style={{ marginBottom: '20px' }}>
@@ -99,7 +107,23 @@ export default function EventDetailEditor() {
 
       {/* About */}
       <Section title="About / Welcome Content">
-        <div><label style={labelS}>Detailed Description</label><textarea value={d.about_content || ''} onChange={e => up('about_content', e.target.value)} style={textareaS} rows={6} /></div>
+        <div><label style={labelS}>Detailed Description (Rich Editor)</label>
+          <ReactQuill value={d.about_content || ''} onChange={val => up('about_content', val)} theme="snow"
+            style={{ background: 'white', borderRadius: '8px' }}
+            modules={{ toolbar: [
+              [{ 'header': [1, 2, 3, 4, false] }],
+              [{ 'font': [] }],
+              [{ 'size': ['small', false, 'large', 'huge'] }],
+              ['bold', 'italic', 'underline', 'strike'],
+              [{ 'color': [] }, { 'background': [] }],
+              [{ 'list': 'ordered' }, { 'list': 'bullet' }],
+              [{ 'align': [] }],
+              ['blockquote', 'code-block'],
+              ['link', 'image'],
+              [{ 'indent': '-1' }, { 'indent': '+1' }],
+              ['clean']
+            ]}} />
+        </div>
         <div style={{ marginTop: '12px' }}><label style={labelS}>Key Objectives (one per line)</label><textarea value={d.objectives || ''} onChange={e => up('objectives', e.target.value)} style={textareaS} rows={4} /></div>
         <div style={{ marginTop: '12px' }}><label style={labelS}>Conference Highlights (one per line)</label><textarea value={d.highlights || ''} onChange={e => up('highlights', e.target.value)} style={textareaS} rows={4} /></div>
       </Section>

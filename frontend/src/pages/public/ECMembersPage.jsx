@@ -20,12 +20,14 @@ const getColor = (designation) => ROLE_COLORS[designation] || ROLE_COLORS['defau
 
 export default function ECMembersPage() {
   const [council, setCouncil] = useState([]);
+  const [advisory, setAdvisory] = useState([]);
   const [pc, setPc] = useState({});
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     Promise.all([
       axios.get(`${API}/public/executive`).then(r => setCouncil(r.data)).catch(() => {}),
+      axios.get(`${API}/public/advisory-board`).then(r => setAdvisory(r.data)).catch(() => {}),
       axios.get(`${API}/public/page-content/about`).then(r => setPc(r.data)).catch(() => {}),
     ]).finally(() => setLoading(false));
   }, []);
@@ -190,6 +192,46 @@ export default function ECMembersPage() {
                         </tbody>
                       </table>
                     </div>
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {/* International Advisory Board */}
+            {advisory.length > 0 && (
+              <section style={{ padding: '80px 24px', background: '#fafbfc' }}>
+                <div style={{ maxWidth: '1100px', margin: '0 auto' }}>
+                  <div style={{ textAlign: 'center', marginBottom: '48px' }}>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', color: '#7c3aed', fontWeight: 700, fontSize: '13px', textTransform: 'uppercase', letterSpacing: '1.5px', fontFamily: 'Poppins, sans-serif', marginBottom: '12px' }}>
+                      <Award size={16} /> Global Network
+                    </div>
+                    <h2 style={{ fontFamily: 'Poppins, sans-serif', fontSize: 'clamp(24px,3vw,34px)', fontWeight: 800, color: '#0c3c60', marginBottom: '8px' }}>International Advisory Board</h2>
+                    <div style={{ width: '50px', height: '4px', background: 'linear-gradient(90deg, #7c3aed, #a78bfa)', borderRadius: '2px', margin: '0 auto' }} />
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '20px' }}>
+                    {advisory.map(m => {
+                      const photoSrc = resolvePhoto(m.photo_url);
+                      return (
+                        <div key={m.id} style={{ background: 'white', borderRadius: '16px', padding: '24px', border: '1px solid #e8edf2', boxShadow: '0 2px 12px rgba(0,0,0,0.04)', transition: 'transform 0.2s, box-shadow 0.2s' }}
+                          onMouseEnter={e => { e.currentTarget.style.transform = 'translateY(-4px)'; e.currentTarget.style.boxShadow = '0 8px 24px rgba(124,58,237,0.12)'; }}
+                          onMouseLeave={e => { e.currentTarget.style.transform = 'translateY(0)'; e.currentTarget.style.boxShadow = '0 2px 12px rgba(0,0,0,0.04)'; }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '14px', marginBottom: '12px' }}>
+                            {photoSrc ? (
+                              <img src={photoSrc} alt={m.display_name || m.name} style={{ width: '56px', height: '56px', borderRadius: '50%', objectFit: 'cover', border: '3px solid #e9d5ff' }} />
+                            ) : (
+                              <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'linear-gradient(135deg, #7c3aed, #a78bfa)', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '20px', fontWeight: 700, fontFamily: 'Poppins', flexShrink: 0 }}>
+                                {(m.display_name || m.name)?.charAt(0)}
+                              </div>
+                            )}
+                            <div>
+                              <div style={{ fontWeight: 700, fontSize: '15px', color: '#111827', fontFamily: 'Poppins' }}>{m.display_name || m.name}</div>
+                              <span style={{ fontSize: '11px', background: '#f5f3ff', border: '1px solid #ddd6fe', padding: '2px 10px', borderRadius: '12px', color: '#7c3aed', fontWeight: 600, fontFamily: 'Poppins' }}>{m.designation}</span>
+                            </div>
+                          </div>
+                          {m.affiliation && <p style={{ fontSize: '13px', color: '#6b7280', lineHeight: 1.5, margin: 0 }}>{m.affiliation}</p>}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </section>

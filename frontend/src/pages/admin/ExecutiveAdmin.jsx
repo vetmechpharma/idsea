@@ -7,11 +7,13 @@ import { FileUpload } from '../../components/admin/FileUpload';
 const TABS = [
   { key: 'founder', label: 'Patron / Founders' },
   { key: 'council', label: 'Executive Council' },
+  { key: 'advisory', label: 'International Advisory Board' },
 ];
 
 const DESIGNATIONS = {
   council: ['President', 'Vice President', 'General Secretary', 'Joint Secretary', 'Treasurer', 'Editor', 'EC Member'],
   founder: ['Patron / Founder'],
+  advisory: ['Advisory Board Member', 'Chairman', 'Co-Chairman', 'Member'],
 };
 
 const SUB_DIVISIONS = {

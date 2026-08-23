@@ -1,3 +1,19 @@
+/* Quill Google Fonts */
+.ql-font-inter { font-family: 'Inter', sans-serif; }
+.ql-font-poppins { font-family: 'Poppins', sans-serif; }
+.ql-font-roboto { font-family: 'Roboto', sans-serif; }
+.ql-font-playfair-display { font-family: 'Playfair Display', serif; }
+.ql-font-lora { font-family: 'Lora', serif; }
+.ql-font-nunito { font-family: 'Nunito', sans-serif; }
+.ql-font-open-sans { font-family: 'Open Sans', sans-serif; }
+.ql-picker.ql-font .ql-picker-label[data-value="inter"]::before, .ql-picker.ql-font .ql-picker-item[data-value="inter"]::before { content: 'Inter'; font-family: 'Inter'; }
+.ql-picker.ql-font .ql-picker-label[data-value="poppins"]::before, .ql-picker.ql-font .ql-picker-item[data-value="poppins"]::before { content: 'Poppins'; font-family: 'Poppins'; }
+.ql-picker.ql-font .ql-picker-label[data-value="roboto"]::before, .ql-picker.ql-font .ql-picker-item[data-value="roboto"]::before { content: 'Roboto'; font-family: 'Roboto'; }
+.ql-picker.ql-font .ql-picker-label[data-value="playfair-display"]::before, .ql-picker.ql-font .ql-picker-item[data-value="playfair-display"]::before { content: 'Playfair Display'; font-family: 'Playfair Display'; }
+.ql-picker.ql-font .ql-picker-label[data-value="lora"]::before, .ql-picker.ql-font .ql-picker-item[data-value="lora"]::before { content: 'Lora'; font-family: 'Lora'; }
+.ql-picker.ql-font .ql-picker-label[data-value="nunito"]::before, .ql-picker.ql-font .ql-picker-item[data-value="nunito"]::before { content: 'Nunito'; font-family: 'Nunito'; }
+.ql-picker.ql-font .ql-picker-label[data-value="open-sans"]::before, .ql-picker.ql-font .ql-picker-item[data-value="open-sans"]::before { content: 'Open Sans'; font-family: 'Open Sans'; }
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;

@@ -5,6 +5,12 @@ import { Plus, Edit3, Trash2, Save, X, Calendar, MapPin, Eye, EyeOff, ChevronDow
 import ReactQuill from 'react-quill-new';
 import 'react-quill-new/dist/quill.snow.css';
 
+// Register Google Fonts in Quill
+const Quill = ReactQuill.Quill;
+const Font = Quill.import('formats/font');
+Font.whitelist = ['inter', 'poppins', 'roboto', 'playfair-display', 'lora', 'nunito', 'open-sans', 'serif', 'monospace'];
+Quill.register(Font, true);
+
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
 const emptyTier = { name: '', deadline: '', fees: { member: 0, non_member: 0, student: 0, international: 0 }, accommodation_fees: { member: 0, non_member: 0, student: 0, international: 0 } };
