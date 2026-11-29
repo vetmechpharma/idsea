@@ -53,6 +53,7 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
   };
 
   const handleRazorpay = async () => {
+    if (rzpLoading || submitting || !(Number(amount) > 0)) return;
     setRzpLoading(true); setError('');
     try {
       // Submit application first if needed
@@ -86,15 +87,16 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
               payment_id
             });
             onSuccess?.('razorpay');
-          } catch { setError('Payment verification failed'); }
+          } catch (e) { setError(e.response?.data?.detail || 'Payment could not be verified. If money was debited, contact IDSEA before paying again.'); }
+          finally { setRzpLoading(false); }
         },
-        modal: { ondismiss: () => setRzpLoading(false) },
+        modal: { ondismiss: () => { setRzpLoading(false); setError('Payment window closed. If no amount was debited, you may choose another payment method.'); } },
         theme: { color: '#0c3c60' }
       };
       const rzp = new window.Razorpay(options);
+      rzp.on('payment.failed', () => { setError('Payment failed. Check whether money was debited before retrying.'); });
       rzp.open();
-    } catch (e) { setError(e.response?.data?.detail || 'Failed to create order'); }
-    setRzpLoading(false);
+    } catch (e) { setError(e.response?.data?.detail || 'Failed to create order'); setRzpLoading(false); }
   };
 
   const fetchQR = async () => {
@@ -109,6 +111,7 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
   useEffect(() => { if (tab === 'upi' && manualAmountReady) { setQrData(null); fetchQR(); } }, [tab, manualAmount, manualAmountReady]);
 
   const submitUTR = async (method) => {
+    if (submitting || rzpLoading) return;
     if (!manualAmountReady) { setError('Please contact IDSEA to confirm the INR fee before paying.'); return; }
     if (!utrNumber.trim()) { setError('Please enter UTR/Reference number'); return; }
     setSubmitting(true); setError('');
@@ -125,10 +128,7 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
         name, email, member_id: actualMemberId || '', membership_type: membershipType || '',
         event_registration_id: eventRegistrationId || '', purpose: purpose || 'membership'
       });
-      if (r.data?.duplicate) {
-        // Already submitted — treat as success
-      }
-      onSuccess?.(method);
+      onSuccess?.(r.data?.status === 'paid' ? 'razorpay' : method);
     } catch (e) { setError(e.response?.data?.detail || 'Submission failed'); }
     setSubmitting(false);
   };
