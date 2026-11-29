@@ -35,13 +35,6 @@ const PLACEHOLDERS = [
   { key: 'paper_title', label: 'Paper Title' },
 ];
 
-const PLAN_OPTIONS = [
-  { value: '', label: 'Not Linked' },
-  { value: 'academic', label: 'Academic Member' },
-  { value: 'entrepreneur', label: 'Entrepreneur Member' },
-  { value: 'corporate', label: 'Corporate Member' },
-  { value: 'international', label: 'International Delegate' },
-];
 
 const uid = () => 'el_' + Math.random().toString(36).slice(2, 9);
 
@@ -64,6 +57,16 @@ const mkEl = (type, cw, ch, extra = {}) => {
 };
 
 export default function CertificateDesigner() {
+  const [membershipPlans, setMembershipPlans] = useState([]);
+  useEffect(() => {
+    axios.get(`${API}/admin/membership-plans`).then(r => setMembershipPlans(r.data || [])).catch(() => {});
+  }, []);
+  const planOptions = (current = '') => {
+    const options = membershipPlans.map(p => ({ value: p.key, label: p.label || p.key }));
+    if (current && current !== 'all' && !options.some(p => p.value === current)) options.push({ value: current, label: current });
+    return options;
+  };
+
   const { id: tplId } = useParams();
   const navigate = useNavigate();
   const canvasRef = useRef(null);
@@ -718,6 +721,7 @@ export default function CertificateDesigner() {
 
   const bgUrl = getUrl(tpl.background_image_url);
   const linkedTypes = tpl.linked_membership_types || (tpl.linked_membership_type ? [tpl.linked_membership_type] : []);
+  const PLAN_OPTIONS = [{ value: '', label: 'Not Linked' }, ...planOptions(), ...linkedTypes.filter(v => !planOptions().some(p => p.value === v)).map(v => ({ value: v, label: v }))];
   const linkedLabels = linkedTypes.map(v => PLAN_OPTIONS.find(p => p.value === v)?.label || v).join(', ');
 
   return (
