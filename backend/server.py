@@ -1872,7 +1872,7 @@ async def approve_member(member_id: str, background_tasks: BackgroundTasks, admi
             "date": datetime.now().strftime("%d.%m.%Y"), "year": str(datetime.now().year),
             "email": member.get("email", ""), "phone": member.get("phone", ""),
             "qualification": member.get("qualification", ""), "specialization": member.get("specialization", ""),
-            "organization": member.get("organization", ""), "membership_type": _membership_label(mtype),
+            "organization": member.get("organization", ""), "membership_type": await _configured_membership_label(mtype),
             "state": state, "country": member.get("country", "India"),
             "certificate_id": cert_id, "_site_url": site_url,
             "photo_url": member.get("photo_url", ""),
@@ -1893,7 +1893,7 @@ async def approve_member(member_id: str, background_tasks: BackgroundTasks, admi
             await db.certificate_records.insert_one({
                 "cert_id": cert_id, "type": "membership", "template_id": cert_template.get("id", ""),
                 "member_id": member_id, "recipient_name": cert_data["name"],
-                "membership_id": membership_id, "membership_type": _membership_label(mtype),
+                "membership_id": membership_id, "membership_type": await _configured_membership_label(mtype),
                 "issued_date": now_iso(), "data": store_data,
             })
             logging.info(f"Certificate {cert_id} generated for member {member_id} using designer template")
@@ -1914,7 +1914,7 @@ async def approve_member(member_id: str, background_tasks: BackgroundTasks, admi
             "member_name": _full_name(member),
             "email": member.get("email", ""),
             "membership_id": membership_id,
-            "membership_type": _membership_label(member.get("membership_type", "")),
+            "membership_type": await _configured_membership_label(member.get("membership_type", "")),
             "qualification": member.get("qualification", ""),
             "organization": member.get("organization", ""),
             "state": member.get("state", ""),
@@ -1925,7 +1925,7 @@ async def approve_member(member_id: str, background_tasks: BackgroundTasks, admi
 
     # Send WhatsApp notification with certificate attached
     if member.get("phone"):
-        wa_variables = {"name": _full_name(member), "membership_id": membership_id, "membership_type": _membership_label(mtype)}
+        wa_variables = {"name": _full_name(member), "membership_id": membership_id, "membership_type": await _configured_membership_label(mtype)}
         # Build WhatsApp message from template
         db_wa_template = await db.whatsapp_templates.find_one({"key": "membership_approved"}, {"_id": 0})
         wa_msg_text = ""
@@ -2171,7 +2171,7 @@ async def regenerate_certificates(data: dict, background_tasks: BackgroundTasks,
                         "date": datetime.now().strftime("%d.%m.%Y"), "year": str(datetime.now().year),
                         "email": member.get("email", ""), "phone": member.get("phone", ""),
                         "qualification": member.get("qualification", ""), "specialization": member.get("specialization", ""),
-                        "organization": member.get("organization", ""), "membership_type": _membership_label(mtype),
+                        "organization": member.get("organization", ""), "membership_type": await _configured_membership_label(mtype),
                         "state": state, "country": member.get("country", "India"),
                         "certificate_id": cert_id, "_site_url": site_url,
                         "photo_url": member.get("photo_url", ""),
@@ -2191,7 +2191,7 @@ async def regenerate_certificates(data: dict, background_tasks: BackgroundTasks,
                         await db.certificate_records.insert_one({
                             "cert_id": cert_id, "type": "membership", "template_id": cert_template.get("id", ""),
                             "member_id": member["id"], "recipient_name": cert_data["name"],
-                            "membership_id": membership_id, "membership_type": _membership_label(mtype),
+                            "membership_id": membership_id, "membership_type": await _configured_membership_label(mtype),
                             "issued_date": now_iso(), "data": store_data,
                         })
                     except Exception as e:
@@ -2207,7 +2207,7 @@ async def regenerate_certificates(data: dict, background_tasks: BackgroundTasks,
                         "member_name": _full_name(member),
                         "email": member.get("email", ""),
                         "membership_id": membership_id,
-                        "membership_type": _membership_label(mtype),
+                        "membership_type": await _configured_membership_label(mtype),
                         "qualification": member.get("qualification", ""),
                         "organization": member.get("organization", ""),
                         "state": state,
@@ -4043,6 +4043,14 @@ def _membership_label(raw_type: str) -> str:
     return _MTYPE_LABELS.get(label.lower(), label.capitalize())
 
 
+async def _configured_membership_label(raw_type: str) -> str:
+    if raw_type:
+        plan = await db.membership_plans.find_one({"key": raw_type}, {"_id": 0, "label": 1})
+        if plan and plan.get("label"):
+            return plan["label"]
+    return _membership_label(raw_type)
+
+
 def _full_name(member: dict) -> str:
     """Get full name with prefix (e.g., 'Dr. John Doe')"""
     prefix = member.get("prefix", "")
@@ -4085,7 +4093,7 @@ async def gen_cert_member(tpl_id: str, member_id: str, admin=Depends(get_current
         "date": cert_date, "year": cert_year,
         "email": m.get("email", ""), "phone": m.get("phone", ""),
         "qualification": m.get("qualification", ""), "specialization": m.get("specialization", ""),
-        "organization": m.get("organization", ""), "membership_type": _membership_label(m.get("membership_type", "")),
+        "organization": m.get("organization", ""), "membership_type": await _configured_membership_label(m.get("membership_type", "")),
         "state": m.get("state", ""), "country": m.get("country", "India"),
         "photo_url": m.get("photo_url", ""),
         "certificate_id": cert_id, "_site_url": site_url,
@@ -4183,7 +4191,7 @@ async def verify_certificate(cert_id: str):
         member = await db.members.find_one({"id": rec["member_id"]}, {"_id": 0})
         if member:
             name = _full_name(member)
-            m_type = _membership_label(member.get("membership_type", ""))
+            m_type = await _configured_membership_label(member.get("membership_type", ""))
             m_id = member.get("membership_id", m_id)
     return {
         "verified": True,
@@ -4224,7 +4232,7 @@ async def download_certificate(cert_id: str):
             data["qualification"] = member.get("qualification", "")
             data["specialization"] = member.get("specialization", "")
             data["organization"] = member.get("organization", "")
-            data["membership_type"] = _membership_label(mtype)
+            data["membership_type"] = await _configured_membership_label(mtype)
             data["state"] = state
             data["country"] = member.get("country", "India")
             data["photo_url"] = member.get("photo_url", "")
@@ -6201,7 +6209,7 @@ async def student_expiry_checker():
                                 "membership_id": m.get("membership_id", ""),
                                 "expiry_date": vend.strftime("%d %B %Y"),
                                 "days_left": str(days_left),
-                                "membership_type": _membership_label(m.get("membership_type", "")),
+                                "membership_type": await _configured_membership_label(m.get("membership_type", "")),
                             }
                             await send_templated_email("membership_expiry_reminder", [m["email"]], variables, [])
                             await db.members.update_one({"id": m["id"]}, {"$set": {"last_expiry_reminder": month_key}})
@@ -6244,7 +6252,7 @@ async def upgrade_student_to_academic(member_id: str, data: dict, background_tas
         "updated_at": now_iso(),
     }
     await db.members.update_one({"id": member_id}, {"$set": update})
-    return {"message": f"Member upgraded from Student to {_membership_label(new_type)}", "new_membership_id": new_membership_id}
+    return {"message": f"Member upgraded from Student to {await _configured_membership_label(new_type)}", "new_membership_id": new_membership_id}
 
 
 @api_router.put("/admin/members/{member_id}/verify-college-id")
@@ -6326,7 +6334,7 @@ async def public_membership_lookup(data: dict):
         "name": _full_name(member),
         "email": member.get("email", ""),
         "membership_id": member.get("membership_id", ""),
-        "membership_type": _membership_label(member.get("membership_type", "")),
+        "membership_type": await _configured_membership_label(member.get("membership_type", "")),
         "membership_type_key": member.get("membership_type", ""),
         "status": member.get("status", ""),
         "is_student": is_student,
