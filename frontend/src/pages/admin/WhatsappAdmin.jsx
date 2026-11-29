@@ -11,6 +11,16 @@ const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 const BACKEND = process.env.REACT_APP_BACKEND_URL;
 
 export default function WhatsappAdmin() {
+  const [membershipPlans, setMembershipPlans] = useState([]);
+  useEffect(() => {
+    axios.get(`${API}/admin/membership-plans`).then(r => setMembershipPlans(r.data || [])).catch(() => {});
+  }, []);
+  const planOptions = (current = '') => {
+    const options = membershipPlans.map(p => ({ value: p.key, label: p.label || p.key }));
+    if (current && current !== 'all' && !options.some(p => p.value === current)) options.push({ value: current, label: current });
+    return options;
+  };
+
   const [activeTab, setActiveTab] = useState('config');
   const [settings, setSettings] = useState({
     server_url: '', api_key: '', session_id: 'primary', enabled: false,
@@ -305,7 +315,7 @@ export default function WhatsappAdmin() {
             {bulkTarget === 'all_members' && (
               <div style={{ marginBottom: '10px' }}><label style={labelS}>Filter by Plan</label>
                 <select value={bulkMemberFilter} onChange={e => setBulkMemberFilter(e.target.value)} style={inputS}>
-                  <option value="all">All Plans</option><option value="academic">Academic</option><option value="entrepreneur">Entrepreneur</option><option value="corporate">Corporate</option><option value="international">International</option>
+                  <option value="all">All Plans</option>{planOptions().map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
                 </select>
               </div>
             )}
@@ -379,7 +389,7 @@ export default function WhatsappAdmin() {
             {campTarget === 'all_members' && (
               <div style={{ marginBottom: '10px' }}><label style={labelS}>Filter by Plan</label>
                 <select value={campPlanFilter} onChange={e => setCampPlanFilter(e.target.value)} style={inputS} data-testid="camp-plan-filter">
-                  <option value="all">All Plans</option><option value="academic">Academic</option><option value="entrepreneur">Entrepreneur</option><option value="corporate">Corporate</option><option value="international">International</option>
+                  <option value="all">All Plans</option>{planOptions().map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
                 </select>
               </div>
             )}
