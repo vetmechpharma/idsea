@@ -65,6 +65,9 @@ function RichTextToolbar({ textareaRef, value, onChange }) {
 }
 
 export default function EmailTemplatesAdmin() {
+  const [membershipPlans, setMembershipPlans] = useState([]);
+  useEffect(() => { axios.get(`${API}/admin/membership-plans`).then(r => setMembershipPlans(r.data || [])).catch(() => {}); }, []);
+
   const [templates, setTemplates] = useState([]);
   const [loading, setLoading] = useState(true);
   const [editTemplate, setEditTemplate] = useState(null);
@@ -523,9 +526,7 @@ export default function EmailTemplatesAdmin() {
                 <label style={labelS}>Recipient Group</label>
                 <select value={campaign.recipient_group} onChange={e => setCampaign({ ...campaign, recipient_group: e.target.value })} style={inputS} data-testid="campaign-group">
                   <option value="all_members">All Approved Members</option>
-                  <option value="academic">Academic Members Only</option>
-                  <option value="entrepreneur">Entrepreneur Members Only</option>
-                  <option value="corporate">Corporate Members Only</option>
+                  {membershipPlans.map(p => <option key={p.key} value={p.key}>{p.label || p.key} Members Only</option>)}
                 </select>
               </div>
             </div>

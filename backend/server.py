@@ -1773,12 +1773,29 @@ async def admin_get_member(member_id: str, admin=Depends(get_current_admin)):
     return member
 
 
+async def membership_validity_fields(mtype: str, start=None):
+    plan = await db.membership_plans.find_one({"key": mtype}, {"_id": 0})
+    if plan is None and mtype in ("student", "students_membership"):
+        plan = await db.membership_plans.find_one({"key": {"$in": ["student", "students_membership"]}}, {"_id": 0})
+    months = int((plan or {}).get("validity_months", 0) or 0)
+    if mtype in ("student", "students_membership") and not months:
+        months = 12
+    if months <= 0:
+        return {"validity_start": "", "validity_end": ""}
+    from dateutil.relativedelta import relativedelta
+    start = start or datetime.now(timezone.utc)
+    return {"validity_start": start.isoformat(), "validity_end": (start + relativedelta(months=months)).isoformat()}
+
+
 @api_router.post("/admin/members")
 async def admin_create_member(data: MemberCreate, admin=Depends(get_current_admin)):
     existing = await db.members.find_one({"email": data.email})
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
     member = Member(**data.model_dump(), status="approved")
+    validity = await membership_validity_fields(data.membership_type)
+    member.validity_start = validity["validity_start"]
+    member.validity_end = validity["validity_end"]
     member.join_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     member.membership_id = await generate_membership_id(data.membership_type)
     if data.permanent_address and data.permanent_address.get("state"):
@@ -1790,6 +1807,11 @@ async def admin_create_member(data: MemberCreate, admin=Depends(get_current_admi
 @api_router.put("/admin/members/{member_id}")
 async def admin_update_member(member_id: str, data: MemberUpdate, admin=Depends(get_current_admin)):
     update_data = {k: v for k, v in data.model_dump().items() if v is not None}
+    existing = await db.members.find_one({"id": member_id})
+    if not existing:
+        raise HTTPException(404, "Member not found")
+    if update_data.get("membership_type") and update_data["membership_type"] != existing.get("membership_type") and existing.get("status") == "approved":
+        update_data.update(await membership_validity_fields(update_data["membership_type"]))
     update_data["updated_at"] = now_iso()
     await db.members.update_one({"id": member_id}, {"$set": update_data})
     return {"message": "Member updated"}
@@ -1823,17 +1845,12 @@ async def approve_member(member_id: str, background_tasks: BackgroundTasks, admi
     # Derive state from permanent address if not set
     state = member.get("state", "") or member.get("permanent_address", {}).get("state", "")
 
-    # Set validity dates for student memberships
+    # Calculate validity using the selected plan, preserving dates on re-approval.
     update_fields = {"status": "approved", "membership_id": membership_id, "state": state, "approved_at": now_iso(), "updated_at": now_iso()}
-    if mtype in ("student", "students_membership"):
-        plan = await db.membership_plans.find_one({"key": {"$in": ["student", "students_membership"]}}, {"_id": 0})
-        validity_months = int((plan or {}).get("validity_months", 0)) or 12
-        logging.info(f"Student approval: plan={plan.get('key') if plan else 'NOT FOUND'}, validity_months={validity_months}")
-        from dateutil.relativedelta import relativedelta
-        start = datetime.now(timezone.utc)
-        end = start + relativedelta(months=validity_months)
-        update_fields["validity_start"] = start.isoformat()
-        update_fields["validity_end"] = end.isoformat()
+    if member.get("status") == "approved" and member.get("validity_end"):
+        update_fields.update({"validity_start": member.get("validity_start", ""), "validity_end": member["validity_end"]})
+    else:
+        update_fields.update(await membership_validity_fields(mtype))
 
     await db.members.update_one({"id": member_id}, {"$set": update_fields})
 
@@ -1855,7 +1872,7 @@ async def approve_member(member_id: str, background_tasks: BackgroundTasks, admi
             "date": datetime.now().strftime("%d.%m.%Y"), "year": str(datetime.now().year),
             "email": member.get("email", ""), "phone": member.get("phone", ""),
             "qualification": member.get("qualification", ""), "specialization": member.get("specialization", ""),
-            "organization": member.get("organization", ""), "membership_type": _membership_label(mtype),
+            "organization": member.get("organization", ""), "membership_type": await _configured_membership_label(mtype),
             "state": state, "country": member.get("country", "India"),
             "certificate_id": cert_id, "_site_url": site_url,
             "photo_url": member.get("photo_url", ""),
@@ -1876,7 +1893,7 @@ async def approve_member(member_id: str, background_tasks: BackgroundTasks, admi
             await db.certificate_records.insert_one({
                 "cert_id": cert_id, "type": "membership", "template_id": cert_template.get("id", ""),
                 "member_id": member_id, "recipient_name": cert_data["name"],
-                "membership_id": membership_id, "membership_type": _membership_label(mtype),
+                "membership_id": membership_id, "membership_type": await _configured_membership_label(mtype),
                 "issued_date": now_iso(), "data": store_data,
             })
             logging.info(f"Certificate {cert_id} generated for member {member_id} using designer template")
@@ -1897,7 +1914,7 @@ async def approve_member(member_id: str, background_tasks: BackgroundTasks, admi
             "member_name": _full_name(member),
             "email": member.get("email", ""),
             "membership_id": membership_id,
-            "membership_type": _membership_label(member.get("membership_type", "")),
+            "membership_type": await _configured_membership_label(member.get("membership_type", "")),
             "qualification": member.get("qualification", ""),
             "organization": member.get("organization", ""),
             "state": member.get("state", ""),
@@ -1908,7 +1925,7 @@ async def approve_member(member_id: str, background_tasks: BackgroundTasks, admi
 
     # Send WhatsApp notification with certificate attached
     if member.get("phone"):
-        wa_variables = {"name": _full_name(member), "membership_id": membership_id, "membership_type": _membership_label(mtype)}
+        wa_variables = {"name": _full_name(member), "membership_id": membership_id, "membership_type": await _configured_membership_label(mtype)}
         # Build WhatsApp message from template
         db_wa_template = await db.whatsapp_templates.find_one({"key": "membership_approved"}, {"_id": 0})
         wa_msg_text = ""
@@ -1967,12 +1984,16 @@ async def change_member_type(member_id: str, data: dict, admin=Depends(get_curre
     if not member:
         raise HTTPException(status_code=404, detail="Member not found")
     new_type = data.get("membership_type")
-    if new_type not in ["academic", "entrepreneur", "corporate"]:
+    if new_type == member.get("membership_type"):
+        return {"message": "Membership type unchanged", "membership_id": member.get("membership_id", "")}
+    plan = await db.membership_plans.find_one({"key": new_type})
+    if not plan and new_type not in DEFAULT_ID_PREFIXES:
         raise HTTPException(status_code=400, detail="Invalid membership type")
     update = {"membership_type": new_type, "updated_at": now_iso()}
     # Regenerate ID if already approved
     if member.get("status") == "approved":
         update["membership_id"] = await generate_membership_id(new_type)
+        update.update(await membership_validity_fields(new_type))
     await db.members.update_one({"id": member_id}, {"$set": update})
     return {"message": "Membership type changed", "membership_id": update.get("membership_id", member.get("membership_id", ""))}
 
@@ -2150,7 +2171,7 @@ async def regenerate_certificates(data: dict, background_tasks: BackgroundTasks,
                         "date": datetime.now().strftime("%d.%m.%Y"), "year": str(datetime.now().year),
                         "email": member.get("email", ""), "phone": member.get("phone", ""),
                         "qualification": member.get("qualification", ""), "specialization": member.get("specialization", ""),
-                        "organization": member.get("organization", ""), "membership_type": _membership_label(mtype),
+                        "organization": member.get("organization", ""), "membership_type": await _configured_membership_label(mtype),
                         "state": state, "country": member.get("country", "India"),
                         "certificate_id": cert_id, "_site_url": site_url,
                         "photo_url": member.get("photo_url", ""),
@@ -2170,7 +2191,7 @@ async def regenerate_certificates(data: dict, background_tasks: BackgroundTasks,
                         await db.certificate_records.insert_one({
                             "cert_id": cert_id, "type": "membership", "template_id": cert_template.get("id", ""),
                             "member_id": member["id"], "recipient_name": cert_data["name"],
-                            "membership_id": membership_id, "membership_type": _membership_label(mtype),
+                            "membership_id": membership_id, "membership_type": await _configured_membership_label(mtype),
                             "issued_date": now_iso(), "data": store_data,
                         })
                     except Exception as e:
@@ -2186,7 +2207,7 @@ async def regenerate_certificates(data: dict, background_tasks: BackgroundTasks,
                         "member_name": _full_name(member),
                         "email": member.get("email", ""),
                         "membership_id": membership_id,
-                        "membership_type": _membership_label(mtype),
+                        "membership_type": await _configured_membership_label(mtype),
                         "qualification": member.get("qualification", ""),
                         "organization": member.get("organization", ""),
                         "state": state,
@@ -2226,7 +2247,7 @@ async def send_payment_reminders(data: dict, background_tasks: BackgroundTasks, 
 
     async def _send_reminders():
         nonlocal sent_count
-        plans = {p["key"]: p for p in await db.membership_plans.find({}, {"_id": 0}).to_list(20)}
+        plans = {p["key"]: p for p in await db.membership_plans.find({}, {"_id": 0}).to_list(None)}
         for m in members:
             mtype = m.get("membership_type", "academic")
             plan = plans.get(mtype, {})
@@ -3428,9 +3449,12 @@ async def admin_reports_stats(admin=Depends(get_current_admin)):
     new_month = await db.members.count_documents({"created_at": {"$gte": start_of_month}})
     paid_payments = await db.payments.find({"status": "paid"}, {"amount": 1, "_id": 0}).to_list(1000)
     total_revenue = sum(p.get("amount", 0) for p in paid_payments)
-    academic = await db.members.count_documents({"membership_type": "academic", "status": "approved"})
-    entrepreneur = await db.members.count_documents({"membership_type": "entrepreneur", "status": "approved"})
-    corporate = await db.members.count_documents({"membership_type": "corporate", "status": "approved"})
+    type_counts = {key: 0 for key in await db.membership_plans.distinct("key") if key}
+    for key in ("academic", "entrepreneur", "corporate"):
+        type_counts.setdefault(key, 0)
+    async for row in db.members.aggregate([{"$match": {"status": "approved"}}, {"$group": {"_id": "$membership_type", "count": {"$sum": 1}}}]):
+        if row["_id"]:
+            type_counts[row["_id"]] = row["count"]
     pipeline = [
         {"$match": {"status": "approved", "state": {"$nin": ["", None]}}},
         {"$group": {"_id": "$state", "count": {"$sum": 1}}},
@@ -3445,7 +3469,7 @@ async def admin_reports_stats(admin=Depends(get_current_admin)):
         "pending_members": pending,
         "new_this_month": new_month,
         "total_revenue": total_revenue,
-        "membership_types": {"academic": academic, "entrepreneur": entrepreneur, "corporate": corporate},
+        "membership_types": type_counts,
         "events": {
             "total": await db.events.count_documents({}),
             "upcoming": await db.events.count_documents({"status": "upcoming"})
@@ -4019,6 +4043,14 @@ def _membership_label(raw_type: str) -> str:
     return _MTYPE_LABELS.get(label.lower(), label.capitalize())
 
 
+async def _configured_membership_label(raw_type: str) -> str:
+    if raw_type:
+        plan = await db.membership_plans.find_one({"key": raw_type}, {"_id": 0, "label": 1})
+        if plan and plan.get("label"):
+            return plan["label"]
+    return _membership_label(raw_type)
+
+
 def _full_name(member: dict) -> str:
     """Get full name with prefix (e.g., 'Dr. John Doe')"""
     prefix = member.get("prefix", "")
@@ -4061,7 +4093,7 @@ async def gen_cert_member(tpl_id: str, member_id: str, admin=Depends(get_current
         "date": cert_date, "year": cert_year,
         "email": m.get("email", ""), "phone": m.get("phone", ""),
         "qualification": m.get("qualification", ""), "specialization": m.get("specialization", ""),
-        "organization": m.get("organization", ""), "membership_type": _membership_label(m.get("membership_type", "")),
+        "organization": m.get("organization", ""), "membership_type": await _configured_membership_label(m.get("membership_type", "")),
         "state": m.get("state", ""), "country": m.get("country", "India"),
         "photo_url": m.get("photo_url", ""),
         "certificate_id": cert_id, "_site_url": site_url,
@@ -4159,7 +4191,7 @@ async def verify_certificate(cert_id: str):
         member = await db.members.find_one({"id": rec["member_id"]}, {"_id": 0})
         if member:
             name = _full_name(member)
-            m_type = _membership_label(member.get("membership_type", ""))
+            m_type = await _configured_membership_label(member.get("membership_type", ""))
             m_id = member.get("membership_id", m_id)
     return {
         "verified": True,
@@ -4200,7 +4232,7 @@ async def download_certificate(cert_id: str):
             data["qualification"] = member.get("qualification", "")
             data["specialization"] = member.get("specialization", "")
             data["organization"] = member.get("organization", "")
-            data["membership_type"] = _membership_label(mtype)
+            data["membership_type"] = await _configured_membership_label(mtype)
             data["state"] = state
             data["country"] = member.get("country", "India")
             data["photo_url"] = member.get("photo_url", "")
@@ -4833,12 +4865,10 @@ async def admin_send_campaign(data: dict, background_tasks: BackgroundTasks, adm
         raise HTTPException(status_code=400, detail=f"Template '{template_key}' not found")
 
     query = {"status": "approved"}
-    if recipient_group == "academic":
-        query["membership_type"] = "academic"
-    elif recipient_group == "entrepreneur":
-        query["membership_type"] = "entrepreneur"
-    elif recipient_group == "corporate":
-        query["membership_type"] = "corporate"
+    if recipient_group != "all_members":
+        if not await db.membership_plans.find_one({"key": recipient_group}) and recipient_group not in DEFAULT_ID_PREFIXES:
+            raise HTTPException(400, "Invalid membership plan")
+        query["membership_type"] = recipient_group
 
     members = await db.members.find(query, {"_id": 0}).to_list(10000)
     members_with_email = [m for m in members if m.get("email")]
@@ -5012,7 +5042,7 @@ async def admin_delete_membership_plan(plan_id: str, admin=Depends(get_current_a
 @api_router.get("/public/membership-plans")
 async def public_get_membership_plans():
     plans = await db.membership_plans.find({"enabled": True}, {"_id": 0}).to_list(100)
-    if not plans:
+    if not plans and not await db.membership_plans.count_documents({}):
         plans = [
             {"key": "academic", "label": "Academic", "fee_inr": 3100, "fee_usd": 50, "enabled": True},
             {"key": "entrepreneur", "label": "Entrepreneur", "fee_inr": 5100, "fee_usd": 75, "enabled": True},
@@ -5137,7 +5167,7 @@ async def admin_search_members(q: str = "", admin=Depends(get_current_admin)):
 
 @api_router.get("/admin/membership-id-config")
 async def admin_get_membership_id_config(admin=Depends(get_current_admin)):
-    configs = await db.membership_id_config.find({}, {"_id": 0}).to_list(20)
+    configs = await db.membership_id_config.find({}, {"_id": 0}).to_list(None)
     existing_types = {c["type"] for c in configs}
     for mtype, prefix in DEFAULT_ID_PREFIXES.items():
         # Skip "student" if "students_membership" already exists
@@ -5149,6 +5179,11 @@ async def admin_get_membership_id_config(admin=Depends(get_current_admin)):
             for c in configs:
                 if c["type"] == mtype:
                     c["is_default"] = False
+    plan_keys = await db.membership_plans.distinct("key")
+    configured = {c["type"] for c in configs}
+    for key in plan_keys:
+        if key and key not in configured:
+            configs.append({"type": key, "prefix": DEFAULT_ID_PREFIXES.get(key, "MEM"), "is_default": True})
     # Add sample next ID — student types include year + 6 digits
     for c in configs:
         is_stud = c["type"] in ("student", "students_membership")
@@ -6137,9 +6172,8 @@ async def student_expiry_checker():
 
             # Auto-expire: find student members past their validity_end
             expired = await db.members.find({
-                "membership_type": {"$in": ["student", "students_membership"]},
                 "status": "approved",
-                "validity_end": {"$ne": "", "$exists": True}
+                "validity_end": {"$nin": ["", None], "$exists": True}
             }, {"_id": 0}).to_list(None)
 
             for m in expired:
@@ -6148,14 +6182,13 @@ async def student_expiry_checker():
                     if now > vend:
                         await db.members.update_one({"id": m["id"]}, {"$set": {"status": "expired", "updated_at": now_iso()}})
                         logging.info(f"Student membership expired: {m.get('name')} ({m.get('membership_id')})")
-                except (ValueError, KeyError):
+                except (ValueError, KeyError, TypeError):
                     pass
 
             # Near-expiry reminders: find students expiring within 3 months, send monthly
             near_expiry = await db.members.find({
-                "membership_type": {"$in": ["student", "students_membership"]},
                 "status": "approved",
-                "validity_end": {"$ne": "", "$exists": True}
+                "validity_end": {"$nin": ["", None], "$exists": True}
             }, {"_id": 0}).to_list(None)
 
             smtp_settings = await db.smtp_settings.find_one({}, {"_id": 0})
@@ -6176,7 +6209,7 @@ async def student_expiry_checker():
                                 "membership_id": m.get("membership_id", ""),
                                 "expiry_date": vend.strftime("%d %B %Y"),
                                 "days_left": str(days_left),
-                                "membership_type": _membership_label(m.get("membership_type", "")),
+                                "membership_type": await _configured_membership_label(m.get("membership_type", "")),
                             }
                             await send_templated_email("membership_expiry_reminder", [m["email"]], variables, [])
                             await db.members.update_one({"id": m["id"]}, {"$set": {"last_expiry_reminder": month_key}})
@@ -6189,7 +6222,7 @@ async def student_expiry_checker():
                                 "expiry_date": vend.strftime("%d %B %Y"),
                                 "days_left": str((vend - now).days),
                             })
-                except (ValueError, KeyError):
+                except (ValueError, KeyError, TypeError):
                     pass
         except Exception as e:
             logging.error(f"Student expiry checker error: {e}")
@@ -6219,7 +6252,7 @@ async def upgrade_student_to_academic(member_id: str, data: dict, background_tas
         "updated_at": now_iso(),
     }
     await db.members.update_one({"id": member_id}, {"$set": update})
-    return {"message": f"Member upgraded from Student to {_membership_label(new_type)}", "new_membership_id": new_membership_id}
+    return {"message": f"Member upgraded from Student to {await _configured_membership_label(new_type)}", "new_membership_id": new_membership_id}
 
 
 @api_router.put("/admin/members/{member_id}/verify-college-id")
@@ -6301,7 +6334,7 @@ async def public_membership_lookup(data: dict):
         "name": _full_name(member),
         "email": member.get("email", ""),
         "membership_id": member.get("membership_id", ""),
-        "membership_type": _membership_label(member.get("membership_type", "")),
+        "membership_type": await _configured_membership_label(member.get("membership_type", "")),
         "membership_type_key": member.get("membership_type", ""),
         "status": member.get("status", ""),
         "is_student": is_student,

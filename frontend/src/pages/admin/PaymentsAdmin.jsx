@@ -21,6 +21,16 @@ const METHOD_LABELS = {
 };
 
 export default function PaymentsAdmin() {
+  const [membershipPlans, setMembershipPlans] = useState([]);
+  useEffect(() => {
+    axios.get(`${API}/admin/membership-plans`).then(r => setMembershipPlans(r.data || [])).catch(() => {});
+  }, []);
+  const planOptions = (current = '') => {
+    const options = membershipPlans.map(p => ({ value: p.key, label: p.label || p.key }));
+    if (current && current !== 'all' && !options.some(p => p.value === current)) options.push({ value: current, label: current });
+    return options;
+  };
+
   const [payments, setPayments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
@@ -507,11 +517,7 @@ export default function PaymentsAdmin() {
               <div className="form-group" style={{ margin: 0 }}>
                 <label className="form-label">Membership Type</label>
                 <select value={form.membership_type} onChange={e => setForm({ ...form, membership_type: e.target.value })} className="form-select">
-                  <option value="academic">Academic</option>
-                  <option value="entrepreneur">Entrepreneur</option>
-                  <option value="corporate">Corporate</option>
-                  <option value="international">International</option>
-                  <option value="students_membership">Student</option>
+                  {planOptions(form.membership_type).map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
                 </select>
               </div>
             </div>
