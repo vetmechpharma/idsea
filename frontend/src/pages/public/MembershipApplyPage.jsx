@@ -121,6 +121,7 @@ export default function MembershipApplyPage() {
   const [showTcModal, setShowTcModal] = useState(false);
   const fileInputRef = useRef(null);
   const idProofRef = useRef(null);
+  const applicationSubmitting = useRef(false);
 
   const [form, setForm] = useState({
     prefix: 'Mr.', name: '', email: '', phone: '', qualification: '', specialization: '',
@@ -198,6 +199,8 @@ export default function MembershipApplyPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (applicationSubmitting.current || loading || photoUploading || idProofUploading) return;
+    if (memberId) { setStep('payment'); return; }
     // Validate required fields
     const missing = [];
     if (!form.name) missing.push('Full Name');
@@ -234,14 +237,20 @@ export default function MembershipApplyPage() {
     }
 
     setError('');
-    setStep('payment');
+    applicationSubmitting.current = true;
+    try {
+      const newId = await submitApplication();
+      if (newId) setStep('payment');
+    } finally {
+      applicationSubmitting.current = false;
+    }
   };
 
-  // Called after payment is confirmed (Razorpay success or UTR submitted)
-  const submitApplication = async (paymentMethod) => {
+  // Save the complete application before opening any payment method.
+  const submitApplication = async () => {
     setLoading(true); setError('');
     try {
-      const payload = { ...form };
+      const payload = { ...form, payment_status: 'pending' };
       if (form.contact_same_as_permanent) payload.contact_address = { ...form.permanent_address };
       if (isInternational) {
         payload.state = form.permanent_address?.country || form.country || '';
@@ -251,9 +260,9 @@ export default function MembershipApplyPage() {
         payload.country = 'India';
       }
       const res = await axios.post(`${API}/public/members/apply`, payload);
+      if (!res.data?.id) throw new Error('Application reference missing');
       setMemberId(res.data.id);
-      setPaymentStatus(paymentMethod === 'razorpay' ? 'paid' : 'verification_pending');
-      setStep('success');
+      setPaymentStatus('pending');
       return res.data.id;
     } catch (err) {
       setError(err.response?.data?.detail || 'Submission failed');
@@ -263,17 +272,10 @@ export default function MembershipApplyPage() {
     }
   };
 
-  const handlePaymentSuccess = async (method) => {
-    // For Razorpay: application is submitted first, then payment is recorded by Razorpay callback
-    // For UPI/Bank: application submitted with UTR by PaymentPage
-    if (!memberId) {
-      // Submit application if not yet submitted (Razorpay flow)
-      const newId = await submitApplication(method);
-      if (!newId) return; // submission failed
-    } else {
-      setPaymentStatus(method === 'razorpay' ? 'paid' : 'verification_pending');
-      setStep('success');
-    }
+  const handlePaymentSuccess = (method) => {
+    if (!memberId) return;
+    setPaymentStatus(method === 'razorpay' ? 'paid' : 'verification_pending');
+    setStep('success');
   };
 
   const photoUrl = photoPreview || (form.photo_url ? (form.photo_url.startsWith('/api') ? `${API.replace('/api', '')}${form.photo_url}` : form.photo_url) : '');
@@ -322,10 +324,14 @@ export default function MembershipApplyPage() {
           </div>
           <div style={{ maxWidth: '600px', margin: '0 auto', padding: '32px 24px' }}>
             <div style={{ background: 'white', borderRadius: '16px', padding: '32px', boxShadow: '0 4px 12px rgba(0,0,0,0.06)' }} data-testid="membership-payment-step">
+              <div role="status" style={{ background: '#f0fdf4', borderRadius: '10px', padding: '14px', marginBottom: '20px', color: '#1e7a4d', fontSize: '14px' }}>
+                <strong>Application submitted successfully.</strong> Reference: {memberId?.substring(0, 8).toUpperCase()}. Your application is saved even if payment is not completed.
+              </div>
               <PaymentPage amount={fee} name={`${form.prefix} ${form.name}`.trim()} email={form.email} phone={form.phone}
                 purpose="membership" memberId={memberId} membershipType={form.membership_type}
-                onSuccess={handlePaymentSuccess} onSubmitApplication={submitApplication}
+                onSuccess={handlePaymentSuccess}
                 currency={isInternational ? 'USD' : 'INR'} isInternational={isInternational} />
+              <p style={{ color: '#6b7280', fontSize: '13px', marginTop: '20px', textAlign: 'center' }}>If you cannot complete payment, your application will remain pending. Contact IDSEA for payment assistance using your application reference.</p>
             </div>
           </div>
         </div>
@@ -607,7 +613,7 @@ export default function MembershipApplyPage() {
                 </div>
               )}
 
-              <button type="submit" disabled={loading || (tcContent && !tcAccepted)} className="btn-primary" data-testid="apply-submit-btn"
+              <button type="submit" disabled={loading || photoUploading || idProofUploading || (tcContent && !tcAccepted)} className="btn-primary" data-testid="apply-submit-btn"
                 style={{ width: '100%', justifyContent: 'center', padding: '14px', fontSize: '15px', opacity: (tcContent && !tcAccepted) ? 0.5 : 1 }}>
                 {loading ? 'Submitting...' : 'Submit & Proceed to Payment'}
               </button>
