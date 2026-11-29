@@ -26,6 +26,7 @@ const capitalize = (s) => {
 
 export default function MembersPage() {
   const [members, setMembers] = useState([]);
+  const [plans, setPlans] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [state, setState] = useState('All States');
@@ -37,11 +38,12 @@ export default function MembersPage() {
 
   useEffect(() => {
     axios.get(`${API}/public/page-content/members`).then(r => setPc(r.data)).catch(() => setPc({}));
+    axios.get(`${API}/public/membership-plans`).then(r => setPlans(r.data || [])).catch(() => {});
     // Load counts from all members (no filter)
     axios.get(`${API}/public/members`).then(r => {
       const all = r.data || [];
       const c = { all: all.length, academic: 0, entrepreneur: 0, corporate: 0, international: 0, student: 0, students_membership: 0 };
-      all.forEach(m => { if (c[m.membership_type] !== undefined) c[m.membership_type]++; });
+      all.forEach(m => { if (m.membership_type) c[m.membership_type] = (c[m.membership_type] || 0) + 1; });
       setAllCounts(c);
     }).catch(() => {});
   }, []);
@@ -74,7 +76,7 @@ export default function MembersPage() {
   const paginated = useMemo(() => members.slice((page - 1) * PER_PAGE, page * PER_PAGE), [members, page]);
 
   const typeCounts = useMemo(() => ({
-    all: allCounts.all,
+    ...allCounts,
     academic: allCounts.academic,
     entrepreneur: allCounts.entrepreneur,
     corporate: allCounts.corporate,
@@ -82,6 +84,8 @@ export default function MembersPage() {
     student: (allCounts.student || 0) + (allCounts.students_membership || 0),
   }), [allCounts]);
 
+  const planChoices = new Map(plans.map(p => [p.key === 'students_membership' ? 'student' : p.key, { key: p.key === 'students_membership' ? 'student' : p.key, label: p.label || capitalize(p.key) }]));
+  Object.keys(allCounts).filter(k => k !== 'all' && allCounts[k] > 0).forEach(k => { const key = k === 'students_membership' ? 'student' : k; if (!planChoices.has(key)) planChoices.set(key, { key, label: capitalize(key.replace(/_/g, ' ')) }); });
   const fullName = (m) => m.prefix ? `${m.prefix} ${m.name}` : m.name;
   const tc = (t) => TYPE_COLORS[t] || TYPE_COLORS.academic;
 
@@ -137,7 +141,7 @@ export default function MembersPage() {
 
           {/* Type Pills */}
           <div style={{ display: 'flex', gap: '8px', marginTop: '12px', flexWrap: 'wrap' }}>
-            {[{ key: 'all', label: 'All' }, { key: 'academic', label: 'Academic' }, { key: 'entrepreneur', label: 'Entrepreneur' }, { key: 'corporate', label: 'Corporate' }, { key: 'international', label: 'International' }, { key: 'student', label: 'Student' }].map(t => (
+            {[{ key: 'all', label: 'All' }, ...planChoices.values()].map(t => (
               <button key={t.key} onClick={() => setType(t.key)} data-testid={`type-filter-${t.key}`}
                 style={{
                   padding: '6px 16px', borderRadius: '20px', fontSize: '12px', fontWeight: 600, cursor: 'pointer',
