@@ -2247,7 +2247,7 @@ async def send_payment_reminders(data: dict, background_tasks: BackgroundTasks, 
 
     async def _send_reminders():
         nonlocal sent_count
-        plans = {p["key"]: p for p in await db.membership_plans.find({}, {"_id": 0}).to_list(20)}
+        plans = {p["key"]: p for p in await db.membership_plans.find({}, {"_id": 0}).to_list(None)}
         for m in members:
             mtype = m.get("membership_type", "academic")
             plan = plans.get(mtype, {})
@@ -4857,12 +4857,10 @@ async def admin_send_campaign(data: dict, background_tasks: BackgroundTasks, adm
         raise HTTPException(status_code=400, detail=f"Template '{template_key}' not found")
 
     query = {"status": "approved"}
-    if recipient_group == "academic":
-        query["membership_type"] = "academic"
-    elif recipient_group == "entrepreneur":
-        query["membership_type"] = "entrepreneur"
-    elif recipient_group == "corporate":
-        query["membership_type"] = "corporate"
+    if recipient_group != "all_members":
+        if not await db.membership_plans.find_one({"key": recipient_group}) and recipient_group not in DEFAULT_ID_PREFIXES:
+            raise HTTPException(400, "Invalid membership plan")
+        query["membership_type"] = recipient_group
 
     members = await db.members.find(query, {"_id": 0}).to_list(10000)
     members_with_email = [m for m in members if m.get("email")]
