@@ -4,7 +4,7 @@ import { CreditCard, QrCode, Building2, Copy, CheckCircle, Loader2, AlertCircle 
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
-export default function PaymentPage({ amount, name, email, phone, purpose, memberId, eventRegistrationId, membershipType, onSuccess, onCancel, onSubmitApplication, currency = 'INR', isInternational = false }) {
+export default function PaymentPage({ amount, name, email, phone, purpose, memberId, eventRegistrationId, membershipType, onSuccess, onCancel, onSubmitApplication, currency = 'INR', isInternational = false, manualInrAmount }) {
   const [paySettings, setPaySettings] = useState(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState('');
@@ -12,19 +12,25 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
   const [qrLoading, setQrLoading] = useState(false);
   const [utrNumber, setUtrNumber] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [payMethod, setPayMethod] = useState('');
   const [copied, setCopied] = useState('');
   const [error, setError] = useState('');
   const [rzpLoading, setRzpLoading] = useState(false);
 
   const currSym = currency === 'USD' ? '$' : '\u20B9';
+  const allowInternationalManual = isInternational && manualInrAmount !== undefined;
+  const manualAmount = allowInternationalManual ? Number(manualInrAmount) : Number(amount);
+  const manualAmountReady = Number.isFinite(manualAmount) && manualAmount > 0;
+  const manualTab = tab === 'upi' || tab === 'bank';
+  const displayAmount = manualTab ? manualAmount : amount;
+  const displaySymbol = manualTab ? '\u20B9' : currSym;
 
   useEffect(() => {
     axios.get(`${API}/public/payment-settings`).then(r => {
       setPaySettings(r.data);
       if (isInternational) {
-        // International: Razorpay only
-        setTab('razorpay');
+        if (r.data.razorpay_enabled) setTab('razorpay');
+        else if (allowInternationalManual && r.data.upi_ids?.length) setTab('upi');
+        else if (allowInternationalManual && r.data.bank_accounts?.length) setTab('bank');
       } else {
         // Domestic: UPI QR as primary
         if (r.data.upi_ids?.length) setTab('upi');
@@ -33,7 +39,7 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
       }
       setLoading(false);
     }).catch(() => setLoading(false));
-  }, [isInternational]);
+  }, [isInternational, allowInternationalManual]);
 
   const loadRazorpay = () => {
     return new Promise((resolve) => {
@@ -94,34 +100,35 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
   const fetchQR = async () => {
     setQrLoading(true);
     try {
-      const r = await axios.get(`${API}/payments/upi-qr?amount=${amount}&name=IDSEA`);
+      const r = await axios.get(`${API}/payments/upi-qr?amount=${manualAmount}&name=IDSEA`);
       setQrData(r.data);
     } catch (e) { setError(e.response?.data?.detail || 'QR generation failed'); }
     setQrLoading(false);
   };
 
-  useEffect(() => { if (tab === 'upi' && !qrData) fetchQR(); }, [tab]);
+  useEffect(() => { if (tab === 'upi' && manualAmountReady) { setQrData(null); fetchQR(); } }, [tab, manualAmount, manualAmountReady]);
 
-  const submitUTR = async () => {
+  const submitUTR = async (method) => {
+    if (!manualAmountReady) { setError('Please contact IDSEA to confirm the INR fee before paying.'); return; }
     if (!utrNumber.trim()) { setError('Please enter UTR/Reference number'); return; }
     setSubmitting(true); setError('');
     try {
       // If onSubmitApplication is provided, submit the application first
       let actualMemberId = memberId;
       if (onSubmitApplication && !memberId) {
-        const newId = await onSubmitApplication(payMethod || tab);
+        const newId = await onSubmitApplication(method);
         if (!newId) { setSubmitting(false); return; } // submission failed
         actualMemberId = newId;
       }
       const r = await axios.post(`${API}/payments/submit-utr`, {
-        utr_number: utrNumber.trim(), payment_method: payMethod || tab, amount,
+        utr_number: utrNumber.trim(), payment_method: method, amount: manualAmount, currency: 'INR',
         name, email, member_id: actualMemberId || '', membership_type: membershipType || '',
         event_registration_id: eventRegistrationId || '', purpose: purpose || 'membership'
       });
       if (r.data?.duplicate) {
         // Already submitted — treat as success
       }
-      onSuccess?.(payMethod || tab);
+      onSuccess?.(method);
     } catch (e) { setError(e.response?.data?.detail || 'Submission failed'); }
     setSubmitting(false);
   };
@@ -133,8 +140,9 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
   // Build available tabs based on international status
   const tabs = [];
   if (isInternational) {
-    // International: Razorpay ONLY
-    if (paySettings?.razorpay_enabled) tabs.push({ key: 'razorpay', label: 'Pay via Razorpay', icon: CreditCard });
+    if (paySettings?.razorpay_enabled) tabs.push({ key: 'razorpay', label: 'Pay Online', icon: CreditCard });
+    if (allowInternationalManual && paySettings?.upi_ids?.length) tabs.push({ key: 'upi', label: 'UPI QR', icon: QrCode });
+    if (allowInternationalManual && paySettings?.bank_accounts?.length) tabs.push({ key: 'bank', label: 'Bank Transfer', icon: Building2 });
   } else {
     // Domestic: UPI first (primary), then Razorpay, then Bank
     if (paySettings?.upi_ids?.length) tabs.push({ key: 'upi', label: 'UPI QR', icon: QrCode });
@@ -146,9 +154,7 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
     <div style={{ textAlign: 'center', padding: '40px' }}>
       <AlertCircle size={32} style={{ color: '#d97706', margin: '0 auto 12px' }} />
       <p style={{ color: '#6b7280', fontSize: '14px' }}>
-        {isInternational
-          ? 'Razorpay is not configured. Please contact IDSEA for payment instructions.'
-          : 'No payment methods configured. Please contact IDSEA for payment instructions.'}
+        No payment methods configured. Please contact IDSEA for payment instructions.
       </p>
       {onCancel && <button onClick={onCancel} className="btn-secondary" style={{ marginTop: '12px' }}>Go Back</button>}
     </div>
@@ -160,11 +166,11 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
       <div style={{ textAlign: 'center', padding: '20px 0 24px', borderBottom: '1px solid #e5e7eb', marginBottom: '24px' }}>
         <div style={{ fontSize: '13px', color: '#6b7280', marginBottom: '4px' }}>Amount Payable</div>
         <div style={{ fontSize: '32px', fontWeight: 800, color: '#0c3c60', fontFamily: 'Poppins' }} data-testid="payment-amount">
-          {currSym}{amount?.toLocaleString('en-IN')}
+          {manualTab && !manualAmountReady ? 'INR fee to be confirmed' : `${displaySymbol}${displayAmount?.toLocaleString('en-IN')}`}
         </div>
         {isInternational && (
           <div style={{ fontSize: '12px', color: '#1e40af', background: '#dbeafe', display: 'inline-block', padding: '4px 12px', borderRadius: '6px', marginTop: '6px', fontWeight: 600 }}>
-            International Delegate - Payment in USD via Razorpay
+            {manualTab ? 'International Delegate - Payment in INR' : 'International Delegate - Payment in USD via Razorpay'}
           </div>
         )}
         <div style={{ fontSize: '12px', color: '#9ca3af', marginTop: '4px' }}>{name} | {purpose === 'event_registration' ? 'Event Registration' : 'Membership'}</div>
@@ -174,7 +180,7 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
       {tabs.length > 1 && (
         <div style={{ display: 'flex', gap: '4px', marginBottom: '24px', background: '#f1f5f9', padding: '4px', borderRadius: '10px' }}>
           {tabs.map(t => (
-            <button key={t.key} onClick={() => setTab(t.key)} data-testid={`pay-tab-${t.key}`}
+            <button key={t.key} onClick={() => { setTab(t.key); setError(''); setUtrNumber(''); }} disabled={submitting || rzpLoading} data-testid={`pay-tab-${t.key}`}
               style={{ flex: 1, padding: '10px', borderRadius: '8px', border: 'none', cursor: 'pointer', fontFamily: 'Poppins', fontWeight: 600, fontSize: '13px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px',
                 background: tab === t.key ? 'white' : 'transparent', color: tab === t.key ? '#0c3c60' : '#6b7280',
                 boxShadow: tab === t.key ? '0 1px 4px rgba(0,0,0,0.08)' : 'none', transition: 'all 0.2s' }}>
@@ -185,6 +191,8 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
       )}
 
       {error && <div style={{ background: '#fef2f2', color: '#991b1b', padding: '10px 14px', borderRadius: '8px', fontSize: '13px', marginBottom: '16px' }}>{error}</div>}
+
+      {allowInternationalManual && manualTab && !manualAmountReady && <div role="alert" style={{ background: '#fffbeb', color: '#92400e', padding: '12px', borderRadius: '8px', marginBottom: '16px', fontSize: '13px' }}>The INR fee has not been configured. Please contact IDSEA before transferring money. Your application is saved, and you can switch to another payment method.</div>}
 
       {/* Razorpay Tab */}
       {tab === 'razorpay' && (
@@ -209,7 +217,7 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
             {qrLoading ? <Loader2 size={24} className="animate-spin" style={{ color: '#0c3c60' }} /> : qrData?.qr_image ? (
               <>
                 <img src={qrData.qr_image} alt="UPI QR" style={{ width: '200px', height: '200px', margin: '0 auto', display: 'block', borderRadius: '12px', border: '2px solid #e5e7eb' }} data-testid="upi-qr-image" />
-                <p style={{ fontSize: '13px', color: '#0c3c60', fontWeight: 600, marginTop: '12px' }}>Scan QR to pay {'\u20B9'}{amount}</p>
+                <p style={{ fontSize: '13px', color: '#0c3c60', fontWeight: 600, marginTop: '12px' }}>Scan QR to pay {'\u20B9'}{manualAmount}</p>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', marginTop: '8px' }}>
                   <span style={{ fontSize: '13px', color: '#6b7280' }}>UPI ID: <strong>{qrData.upi_id}</strong></span>
                   <button onClick={() => copyText(qrData.upi_id, 'upi')} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#0c3c60' }}>
@@ -217,13 +225,13 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
                   </button>
                 </div>
               </>
-            ) : <p style={{ color: '#9ca3af' }}>UPI QR not available</p>}
+            ) : <p style={{ color: '#9ca3af' }}>UPI QR not available{!manualAmountReady ? ' until the INR fee is configured.' : ''}</p>}
           </div>
 
           <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: '20px' }}>
             <label className="form-label" style={{ fontWeight: 600 }}>After payment, enter UTR/Reference Number *</label>
             <input value={utrNumber} onChange={e => setUtrNumber(e.target.value)} className="form-input" placeholder="Enter UTR or UPI Reference Number" data-testid="utr-input" style={{ marginBottom: '12px' }} />
-            <button onClick={() => { setPayMethod('upi'); submitUTR(); }} disabled={submitting || !utrNumber.trim()} className="btn-primary" data-testid="submit-utr-btn"
+            <button onClick={() => submitUTR('upi')} disabled={submitting || !manualAmountReady || !utrNumber.trim()} className="btn-primary" data-testid="submit-utr-btn"
               style={{ width: '100%', padding: '12px', fontSize: '14px', opacity: !utrNumber.trim() ? 0.5 : 1 }}>
               {submitting ? 'Submitting...' : 'Submit Payment Proof'}
             </button>
@@ -259,7 +267,7 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
           <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: '20px', marginTop: '8px' }}>
             <label className="form-label" style={{ fontWeight: 600 }}>After bank transfer, enter UTR Number *</label>
             <input value={utrNumber} onChange={e => setUtrNumber(e.target.value)} className="form-input" placeholder="Enter UTR/Transaction Reference Number" data-testid="bank-utr-input" style={{ marginBottom: '12px' }} />
-            <button onClick={() => { setPayMethod('bank_transfer'); submitUTR(); }} disabled={submitting || !utrNumber.trim()} className="btn-primary" data-testid="submit-bank-utr-btn"
+            <button onClick={() => submitUTR('bank_transfer')} disabled={submitting || !manualAmountReady || !utrNumber.trim()} className="btn-primary" data-testid="submit-bank-utr-btn"
               style={{ width: '100%', padding: '12px', fontSize: '14px', opacity: !utrNumber.trim() ? 0.5 : 1 }}>
               {submitting ? 'Submitting...' : 'Submit Payment Proof'}
             </button>

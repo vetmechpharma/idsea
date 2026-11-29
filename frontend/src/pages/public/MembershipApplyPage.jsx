@@ -323,7 +323,7 @@ export default function MembershipApplyPage() {
           <div style={{ background: '#0c3c60', padding: '170px 24px 30px', textAlign: 'center', color: 'white' }}>
             <h1 style={{ fontFamily: 'Poppins', fontSize: 'clamp(20px,3vw,32px)', fontWeight: 800, marginBottom: '8px' }}>Complete Membership Payment</h1>
             <p style={{ fontSize: '14px', opacity: 0.8 }}>{form.prefix} {form.name} - {currentPlan?.label || form.membership_type}</p>
-            {isInternational && <div style={{ marginTop: '8px', background: 'rgba(255,255,255,0.15)', display: 'inline-block', padding: '4px 14px', borderRadius: '20px', fontSize: '12px', fontWeight: 600 }}>Payment in USD via Razorpay</div>}
+            {isInternational && <div style={{ marginTop: '8px', background: 'rgba(255,255,255,0.15)', display: 'inline-block', padding: '4px 14px', borderRadius: '20px', fontSize: '12px', fontWeight: 600 }}>USD via Razorpay · INR via UPI / Bank Transfer</div>}
           </div>
           <div style={{ maxWidth: '600px', margin: '0 auto', padding: '32px 24px' }}>
             <div style={{ background: 'white', borderRadius: '16px', padding: '32px', boxShadow: '0 4px 12px rgba(0,0,0,0.06)' }} data-testid="membership-payment-step">
@@ -333,7 +333,8 @@ export default function MembershipApplyPage() {
               <PaymentPage amount={fee} name={`${form.prefix} ${form.name}`.trim()} email={form.email} phone={form.phone}
                 purpose="membership" memberId={memberId} membershipType={form.membership_type}
                 onSuccess={handlePaymentSuccess}
-                currency={isInternational ? 'USD' : 'INR'} isInternational={isInternational} />
+                currency={isInternational ? 'USD' : 'INR'} isInternational={isInternational}
+                manualInrAmount={isInternational ? (currentPlan?.fee_inr || 0) : undefined} />
               <p style={{ color: '#6b7280', fontSize: '13px', marginTop: '20px', textAlign: 'center' }}>If you cannot complete payment, your application will remain pending. Contact IDSEA for payment assistance using your application reference.</p>
             </div>
           </div>
@@ -397,7 +398,7 @@ export default function MembershipApplyPage() {
                 <Globe size={18} style={{ color: '#1e40af', flexShrink: 0 }} />
                 <div>
                   <div style={{ fontFamily: 'Poppins', fontWeight: 700, fontSize: '14px', color: '#1e40af' }}>International Delegate Registration</div>
-                  <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '2px' }}>Profile photo and identity proof (passport/ID) upload required. Payment in USD via Razorpay only.</div>
+                  <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '2px' }}>Profile photo and identity proof (passport/ID) upload required. Pay in USD via Razorpay or in INR via UPI / Bank Transfer (where configured).</div>
                 </div>
               </div>
             )}
@@ -594,7 +595,7 @@ export default function MembershipApplyPage() {
                   if (vm >= 12) return `${Math.round(vm / 12)} Year${vm >= 24 ? 's' : ''} Membership`;
                   return `${vm} Month${vm > 1 ? 's' : ''} Membership`;
                 })()}
-                {isInternational && <span style={{ display: 'block', marginTop: '4px', fontSize: '12px', color: '#6b7280' }}>Payment in USD via Razorpay only</span>}
+                {isInternational && <span style={{ display: 'block', marginTop: '4px', fontSize: '12px', color: '#6b7280' }}>Pay in USD via Razorpay or in INR via UPI / Bank Transfer (where configured).</span>}
                 <br /><span style={{ fontSize: '12px' }}>You will be directed to the payment page after submission.</span>
               </div>
 
