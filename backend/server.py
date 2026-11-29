@@ -5034,7 +5034,7 @@ async def admin_delete_membership_plan(plan_id: str, admin=Depends(get_current_a
 @api_router.get("/public/membership-plans")
 async def public_get_membership_plans():
     plans = await db.membership_plans.find({"enabled": True}, {"_id": 0}).to_list(100)
-    if not plans:
+    if not plans and not await db.membership_plans.count_documents({}):
         plans = [
             {"key": "academic", "label": "Academic", "fee_inr": 3100, "fee_usd": 50, "enabled": True},
             {"key": "entrepreneur", "label": "Entrepreneur", "fee_inr": 5100, "fee_usd": 75, "enabled": True},
