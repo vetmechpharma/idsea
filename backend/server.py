@@ -1403,48 +1403,48 @@ async def apply_membership(data: MemberCreate, background_tasks: BackgroundTasks
     existing = await db.members.find_one({"email": data.email})
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
-    member = Member(**data.model_dump())
+    member = Member(**{**data.model_dump(), "payment_status": "pending"})
     member.join_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     # Derive state from permanent_address for backward compat
     if data.permanent_address and data.permanent_address.get("state"):
         member.state = data.permanent_address["state"]
     await db.members.insert_one(member.model_dump())
 
-    # Send registration email with application form PDF
-    if member.email:
-        variables = {
-            "member_name": f"{member.prefix} {member.name}".strip() if member.prefix else member.name,
-            "email": member.email,
-            "phone": member.phone or "",
-            "qualification": member.qualification or "",
-            "organization": member.organization or "",
-            "membership_type": member.membership_type,
-            "state": member.state or "",
-            "payment_status": member.payment_status,
-            "application_date": member.join_date,
-        }
-        # Generate application form PDF with all filled data
-        app_pdf = generate_registration_pdf(member.model_dump())
+    # Acknowledgements must not block the saved application response.
+    async def _send_application_acknowledgements():
+        app_pdf = None
         pdf_filename = f"IDSEA_Application_{member.name.replace(' ', '_')}.pdf"
-        attachments = [{"filename": pdf_filename, "data": app_pdf}]
-        background_tasks.add_task(send_templated_email, "registration_submitted", [member.email], variables, attachments)
-
-    # Send WhatsApp notification with application PDF
-    if member.phone:
-        app_pdf_wa = generate_registration_pdf(member.model_dump()) if not member.email else app_pdf
-        wa_greeting = f"Hello {member.prefix} {member.name}!\n\nThank you for applying for IDSEA {member.membership_type} membership. Your application has been received and is under review.\n\nRegards,\nIDSEA Team"
-        async def _send_wa_application():
+        try:
+            app_pdf = await asyncio.to_thread(generate_registration_pdf, member.model_dump())
+        except Exception:
+            logging.exception("Application PDF generation failed for %s", member.id)
+        try:
+            label = await _configured_membership_label(member.membership_type)
+        except Exception:
+            label = member.membership_type
+        if member.email:
             try:
+                variables = {
+                    "member_name": _full_name(member.model_dump()), "email": member.email,
+                    "phone": member.phone or "", "qualification": member.qualification or "",
+                    "organization": member.organization or "", "membership_type": label,
+                    "state": member.state or "", "payment_status": member.payment_status,
+                    "application_date": member.join_date,
+                }
+                attachments = [{"filename": pdf_filename, "data": app_pdf}] if app_pdf else []
+                await send_templated_email("registration_submitted", [member.email], variables, attachments)
+            except Exception:
+                logging.exception("Application email failed for %s", member.id)
+        if member.phone:
+            try:
+                wa_greeting = f"Hello {member.prefix} {member.name}!\n\nThank you for applying for IDSEA {label} membership. Your application has been received and is under review.\n\nRegards,\nIDSEA Team"
                 await send_whatsapp_message(member.phone, wa_greeting)
-                await asyncio.sleep(2)
-                await send_whatsapp_document_bytes(
-                    member.phone, app_pdf_wa,
-                    f"IDSEA_Application_{member.name.replace(' ', '_')}.pdf",
-                    f"Application Form - {member.prefix} {member.name}"
-                )
-            except Exception as e:
-                logging.error(f"WhatsApp application send error: {e}")
-        background_tasks.add_task(_send_wa_application)
+                if app_pdf:
+                    await asyncio.sleep(2)
+                    await send_whatsapp_document_bytes(member.phone, app_pdf, pdf_filename, f"Application Form - {member.prefix} {member.name}")
+            except Exception:
+                logging.exception("Application WhatsApp failed for %s", member.id)
+    background_tasks.add_task(_send_application_acknowledgements)
 
     return {"message": "Application submitted successfully", "id": member.id}
 
@@ -3123,7 +3123,32 @@ async def admin_get_email_logs(admin=Depends(get_current_admin)):
 # =================== PAYMENTS ===================
 
 @api_router.post("/payments/create-order")
+async def validate_membership_payment(member_id, membership_type, currency, amount):
+    if not member_id:
+        raise HTTPException(400, "Save your membership application before paying")
+    member = await db.members.find_one({"id": member_id}, {"_id": 0})
+    if not member:
+        raise HTTPException(404, "Membership application not found")
+    if member.get("payment_status") in ("paid", "verification_pending"):
+        raise HTTPException(409, "Payment is already paid or awaiting verification")
+    actual_type = member.get("membership_type")
+    if membership_type and membership_type != actual_type:
+        raise HTTPException(400, "Membership plan does not match application")
+    if currency not in ("INR", "USD") or (currency == "USD" and actual_type != "international"):
+        raise HTTPException(400, "Currency is not available for this membership")
+    plans = await public_get_membership_plans()
+    plan = next((p for p in plans if p.get("key") == actual_type), None)
+    if not plan:
+        raise HTTPException(400, "Membership plan is unavailable; contact IDSEA")
+    expected = float(plan.get("fee_usd" if currency == "USD" else "fee_inr") or 0)
+    if not (expected > 0 and amount > 0 and round(amount * 100) == round(expected * 100)):
+        raise HTTPException(400, "Payment amount does not match the configured membership fee")
+    return expected
+
+
 async def create_payment_order(data: PaymentOrder):
+    if data.purpose == "membership" and not data.event_registration_id:
+        data.amount = await validate_membership_payment(data.member_id, data.membership_type, data.currency, data.amount)
     payment = Payment(
         member_id=data.member_id,
         member_name=data.member_name,
@@ -3163,6 +3188,11 @@ async def create_payment_order(data: PaymentOrder):
 @api_router.post("/payments/verify")
 async def verify_payment(data: PaymentVerify):
     _, key_secret = await get_effective_razorpay_keys()
+    if not key_secret:
+        raise HTTPException(503, "Payment verification is unavailable")
+    stored = await db.payments.find_one({"id": data.payment_id}, {"_id": 0})
+    if not stored or stored.get("razorpay_order_id") != data.razorpay_order_id or stored.get("payment_method") != "razorpay":
+        raise HTTPException(400, "Payment order does not match")
     if key_secret:
         msg = f"{data.razorpay_order_id}|{data.razorpay_payment_id}"
         expected = hmac.new(
@@ -3172,6 +3202,22 @@ async def verify_payment(data: PaymentVerify):
         ).hexdigest()
         if not hmac.compare_digest(expected, data.razorpay_signature):
             raise HTTPException(status_code=400, detail="Payment verification failed")
+    if stored.get("status") == "paid":
+        if stored.get("razorpay_payment_id") == data.razorpay_payment_id:
+            return {"message": "Payment already verified", "status": "paid"}
+        raise HTTPException(409, "Payment already verified")
+    rzp_client, _ = await get_razorpay_client_async()
+    if not rzp_client:
+        raise HTTPException(503, "Payment verification is unavailable")
+    try:
+        gateway_payment = await asyncio.to_thread(rzp_client.payment.fetch, data.razorpay_payment_id)
+    except Exception:
+        raise HTTPException(502, "Unable to confirm payment with Razorpay")
+    if (gateway_payment.get("order_id") != data.razorpay_order_id
+        or gateway_payment.get("amount") != round(float(stored["amount"]) * 100)
+        or gateway_payment.get("currency") != stored.get("currency", "INR")
+        or gateway_payment.get("status") != "captured"):
+        raise HTTPException(400, "Payment has not been captured for the correct amount and currency")
     await db.payments.update_one(
         {"id": data.payment_id},
         {"$set": {"razorpay_payment_id": data.razorpay_payment_id, "status": "paid"}}
@@ -3219,7 +3265,18 @@ async def submit_utr_payment(data: dict):
     # Check for duplicate UTR
     existing = await db.payments.find_one({"utr_number": utr}, {"_id": 0})
     if existing:
-        return {"message": "Payment already submitted", "payment": existing, "duplicate": True}
+        same_application = (existing.get("member_id", "") == data.get("member_id", "")
+            and existing.get("event_registration_id", "") == data.get("event_registration_id", "")
+            and existing.get("member_email", "").lower() == str(data.get("email", "")).lower())
+        if same_application and existing.get("status") in ("verification_pending", "paid"):
+            return {"message": "Payment already submitted", "duplicate": True, "status": existing["status"]}
+        raise HTTPException(409, "Transaction reference already submitted; contact IDSEA")
+    if payment_method not in ("upi", "bank_transfer"):
+        raise HTTPException(400, "Invalid manual payment method")
+    if data.get("currency", "INR") != "INR":
+        raise HTTPException(400, "UPI and domestic bank transfer require INR")
+    if purpose == "membership" and not data.get("event_registration_id"):
+        amount = await validate_membership_payment(data.get("member_id"), data.get("membership_type"), "INR", amount)
 
     payment = Payment(
         member_id=data.get("member_id", ""),
@@ -3229,6 +3286,7 @@ async def submit_utr_payment(data: dict):
         event_registration_id=data.get("event_registration_id", ""),
         purpose=purpose,
         amount=amount,
+        currency="INR",
         payment_method=payment_method,
         utr_number=utr,
         status="verification_pending"
@@ -3242,7 +3300,7 @@ async def submit_utr_payment(data: dict):
         )
     if data.get("member_id"):
         await db.members.update_one(
-            {"id": data["member_id"]},
+            {"id": data["member_id"], "payment_status": {"$ne": "paid"}},
             {"$set": {"payment_status": "verification_pending"}}
         )
 
