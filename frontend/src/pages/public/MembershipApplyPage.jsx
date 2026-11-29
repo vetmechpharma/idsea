@@ -133,7 +133,9 @@ export default function MembershipApplyPage() {
 
   useEffect(() => {
     axios.get(`${API}/public/membership-plans`).then(r => {
-      setPlans(r.data || []);
+      const activePlans = r.data || [];
+      setPlans(activePlans);
+      setForm(previous => activePlans.some(p => p.key === previous.membership_type) ? previous : { ...previous, membership_type: activePlans[0]?.key || '' });
       setPlansLoading(false);
     }).catch(() => setPlansLoading(false));
     axios.get(`${API}/public/cms`).then(r => {
@@ -201,6 +203,7 @@ export default function MembershipApplyPage() {
     e.preventDefault();
     if (applicationSubmitting.current || loading || photoUploading || idProofUploading) return;
     if (memberId) { setStep('payment'); return; }
+    if (plansLoading || !currentPlan) { setError('Please select an available membership plan.'); return; }
     // Validate required fields
     const missing = [];
     if (!form.name) missing.push('Full Name');
@@ -613,7 +616,7 @@ export default function MembershipApplyPage() {
                 </div>
               )}
 
-              <button type="submit" disabled={loading || photoUploading || idProofUploading || (tcContent && !tcAccepted)} className="btn-primary" data-testid="apply-submit-btn"
+              <button type="submit" disabled={loading || plansLoading || !currentPlan || photoUploading || idProofUploading || (tcContent && !tcAccepted)} className="btn-primary" data-testid="apply-submit-btn"
                 style={{ width: '100%', justifyContent: 'center', padding: '14px', fontSize: '15px', opacity: (tcContent && !tcAccepted) ? 0.5 : 1 }}>
                 {loading ? 'Submitting...' : 'Submit & Proceed to Payment'}
               </button>
