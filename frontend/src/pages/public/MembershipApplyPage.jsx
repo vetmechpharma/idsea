@@ -87,8 +87,8 @@ function InternationalAddressFields({ addr, which, onChange }) {
         <input value={addr.line1} onChange={e => onChange(which, 'line1', e.target.value)} className="form-input" placeholder="Street address" required data-testid={`${which}-line1`} />
       </div>
       <div className="form-group" style={{ margin: 0, gridColumn: '1 / -1' }}>
-        <label className="form-label">Address Line 2 *</label>
-        <input value={addr.line2} onChange={e => onChange(which, 'line2', e.target.value)} className="form-input" placeholder="Apartment, suite, unit, etc." required data-testid={`${which}-line2`} />
+        <label className="form-label">Address Line 2 (optional)</label>
+        <input value={addr.line2} onChange={e => onChange(which, 'line2', e.target.value)} className="form-input" placeholder="Apartment, suite, unit, etc." data-testid={`${which}-line2`} />
       </div>
       <div className="form-group" style={{ margin: 0 }}>
         <label className="form-label">City / State *</label>
@@ -112,6 +112,8 @@ export default function MembershipApplyPage() {
   const [error, setError] = useState('');
   const [memberId, setMemberId] = useState('');
   const [paymentStatus, setPaymentStatus] = useState('pending');
+  const [paymentCurrency, setPaymentCurrency] = useState('');
+  const [collegeIdUploading, setCollegeIdUploading] = useState(false);
   const [photoUploading, setPhotoUploading] = useState(false);
   const [idProofUploading, setIdProofUploading] = useState(false);
   const [plans, setPlans] = useState([]);
@@ -147,8 +149,11 @@ export default function MembershipApplyPage() {
   const isInternational = form.membership_type === 'international';
   const isStudent = form.membership_type === 'student' || form.membership_type === 'students_membership';
   const currentPlan = plans.find(p => p.key === form.membership_type);
-  const fee = isInternational ? (currentPlan?.fee_usd || 100) : (currentPlan?.fee_inr || 0);
-  const currSym = isInternational ? '$' : '\u20B9';
+  const usdFee = Number(currentPlan?.fee_usd || 0);
+  const inrFee = Number(currentPlan?.fee_inr || 0);
+  const selectedCurrency = isInternational ? paymentCurrency : 'INR';
+  const fee = selectedCurrency === 'USD' ? usdFee : inrFee;
+  const currSym = selectedCurrency === 'USD' ? '$' : '\u20B9';
   const STUDENT_PREFIXES = ['Mr.', 'Ms.', 'Mrs.'];
   const ALL_PREFIXES = ['Mr.', 'Mrs.', 'Ms.', 'Dr.', 'Prof.', 'Shri', 'Smt'];
 
@@ -202,7 +207,7 @@ export default function MembershipApplyPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (applicationSubmitting.current || loading || photoUploading || idProofUploading) return;
+    if (applicationSubmitting.current || loading || photoUploading || idProofUploading || collegeIdUploading) return;
     if (memberId) { setStep('payment'); return; }
     if (plansLoading || !currentPlan) { setError('Please select an available membership plan.'); return; }
     // Validate required fields
@@ -214,11 +219,12 @@ export default function MembershipApplyPage() {
     if (!form.organization) missing.push('Organization');
     if (!form.photo_url) missing.push('Profile Photo');
     if (!form.permanent_address?.line1) missing.push('Address Line 1');
-    if (!form.permanent_address?.line2) missing.push('Address Line 2');
+    if (!isInternational && !form.permanent_address?.line2) missing.push('Address Line 2');
     if (!form.permanent_address?.line3 && !isInternational) missing.push('Address Line 3');
     if (isInternational) {
       if (!form.identity_proof_url) missing.push('Identity Proof');
       if (!form.permanent_address?.country) missing.push('Country');
+      if (!form.permanent_address?.state) missing.push('City / State');
     } else {
       if (!form.permanent_address?.state) missing.push('State');
       if (!form.permanent_address?.district) missing.push('District');
@@ -244,7 +250,7 @@ export default function MembershipApplyPage() {
     applicationSubmitting.current = true;
     try {
       const newId = await submitApplication();
-      if (newId) setStep('payment');
+      if (newId) { setPaymentCurrency(isInternational ? '' : 'INR'); setStep('payment'); }
     } finally {
       applicationSubmitting.current = false;
     }
@@ -254,10 +260,10 @@ export default function MembershipApplyPage() {
   const submitApplication = async () => {
     setLoading(true); setError('');
     try {
-      const payload = { ...form, payment_status: 'pending' };
+      const payload = { ...form, email: form.email.trim(), payment_status: 'pending' };
       if (form.contact_same_as_permanent) payload.contact_address = { ...form.permanent_address };
       if (isInternational) {
-        payload.state = form.permanent_address?.country || form.country || '';
+        payload.state = form.permanent_address?.state || '';
         payload.country = form.permanent_address?.country || form.country || '';
       } else {
         payload.state = form.permanent_address?.state || '';
@@ -269,7 +275,8 @@ export default function MembershipApplyPage() {
       setPaymentStatus('pending');
       return res.data.id;
     } catch (err) {
-      setError(err.response?.data?.detail || 'Submission failed');
+      const detail = err.response?.data?.detail;
+      setError(Array.isArray(detail) ? detail.map(d => d.msg || 'Invalid field').join('; ') : (typeof detail === 'string' ? detail : 'Unable to confirm submission. Please retry or contact IDSEA before making payment.'));
       return null;
     } finally {
       setLoading(false);
@@ -331,11 +338,26 @@ export default function MembershipApplyPage() {
               <div role="status" style={{ background: '#f0fdf4', borderRadius: '10px', padding: '14px', marginBottom: '20px', color: '#1e7a4d', fontSize: '14px' }}>
                 <strong>Application submitted successfully.</strong> Reference: {memberId?.substring(0, 8).toUpperCase()}. Your application is saved even if payment is not completed.
               </div>
-              <PaymentPage amount={fee} name={`${form.prefix} ${form.name}`.trim()} email={form.email} phone={form.phone}
-                purpose="membership" memberId={memberId} membershipType={form.membership_type}
-                onSuccess={handlePaymentSuccess}
-                currency={isInternational ? 'USD' : 'INR'} isInternational={isInternational}
-                manualInrAmount={isInternational ? (currentPlan?.fee_inr || 0) : undefined} />
+              {isInternational && (
+                <div style={{ marginBottom: '20px' }} data-testid="payment-currency-selector">
+                  <h3 style={{ fontSize: '15px', color: '#0c3c60', marginBottom: '10px' }}>Select payment currency</h3>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                    {[{ code: 'USD', symbol: '$', amount: usdFee }, { code: 'INR', symbol: '₹', amount: inrFee }].map(option => (
+                      <button type="button" key={option.code} disabled={!(option.amount > 0)} onClick={() => setPaymentCurrency(option.code)}
+                        data-testid={`currency-${option.code}`} style={{ padding: '14px', border: paymentCurrency === option.code ? '2px solid #0c3c60' : '1px solid #d1d5db', borderRadius: '10px', background: paymentCurrency === option.code ? '#eff6ff' : 'white', cursor: option.amount > 0 ? 'pointer' : 'not-allowed', color: '#0c3c60' }}>
+                        <strong>{option.code}</strong><div>{option.amount > 0 ? option.symbol + option.amount.toLocaleString() : 'Fee not configured'}</div>
+                      </button>
+                    ))}
+                  </div>
+                  <p style={{ color: '#6b7280', fontSize: '12px', marginTop: '8px' }}>Your application is saved. Change currency before starting a payment.</p>
+                </div>
+              )}
+              {selectedCurrency && fee > 0 ? (
+                <PaymentPage key={selectedCurrency} amount={fee} name={`${form.prefix} ${form.name}`.trim()} email={form.email} phone={form.phone}
+                  purpose="membership" memberId={memberId} membershipType={form.membership_type}
+                  onSuccess={handlePaymentSuccess}
+                  currency={selectedCurrency} isInternational={isInternational && selectedCurrency === 'USD'} />
+              ) : (!isInternational || selectedCurrency) ? <p role="alert" style={{ color: '#92400e', fontSize: '14px' }}>Payment fee is not configured. Your application remains saved. Please contact IDSEA.</p> : null}
               <p style={{ color: '#6b7280', fontSize: '13px', marginTop: '20px', textAlign: 'center' }}>If you cannot complete payment, your application will remain pending. Contact IDSEA for payment assistance using your application reference.</p>
             </div>
           </div>
@@ -547,15 +569,17 @@ export default function MembershipApplyPage() {
                       </div>
                     ) : (
                       <label style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'white', border: '1px solid #c4b5fd', borderRadius: '8px', padding: '10px 16px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, color: '#7c3aed' }}>
-                        <Upload size={14} /> Upload College ID
-                        <input type="file" accept="image/jpeg,image/png,image/webp" onChange={async (e) => {
+                        <Upload size={14} /> {collegeIdUploading ? 'Uploading...' : 'Upload College ID'}
+                        <input type="file" accept="image/jpeg,image/png,image/webp" disabled={collegeIdUploading} onChange={async (e) => {
                           const file = e.target.files?.[0];
                           if (!file) return;
                           const fd = new FormData(); fd.append('file', file);
+                          setCollegeIdUploading(true); setError('');
                           try {
                             const r = await axios.post(`${API}/public/upload-college-id`, fd);
                             setForm(f => ({ ...f, college_id_url: r.data.file_url }));
-                          } catch (err) { alert(err.response?.data?.detail || 'Upload failed'); }
+                          } catch (err) { setError(err.response?.data?.detail || 'College ID upload failed'); }
+                          finally { setCollegeIdUploading(false); }
                         }} style={{ display: 'none' }} data-testid="college-id-upload" />
                       </label>
                     )}
@@ -596,7 +620,7 @@ export default function MembershipApplyPage() {
               )}
 
               <div style={{ background: isInternational ? '#eff6ff' : '#f0f9ff', border: `1px solid ${isInternational ? '#bfdbfe' : '#bae6fd'}`, borderRadius: '10px', padding: '16px', margin: '20px 0', fontSize: '13px', color: isInternational ? '#1e40af' : '#0369a1' }}>
-                <strong>Membership Fee:</strong> {currSym}{fee.toLocaleString()} — {(() => {
+                <strong>Membership Fee:</strong> {isInternational ? [usdFee > 0 ? '$' + usdFee.toLocaleString() : '', inrFee > 0 ? '₹' + inrFee.toLocaleString() : ''].filter(Boolean).join(' / ') || 'Contact IDSEA' : currSym + fee.toLocaleString()} — {(() => {
                   const vm = currentPlan?.validity_months || 0;
                   if (vm === 0) return 'Lifetime Membership';
                   if (vm >= 12) return `${Math.round(vm / 12)} Year${vm >= 24 ? 's' : ''} Membership`;
@@ -624,7 +648,7 @@ export default function MembershipApplyPage() {
                 </div>
               )}
 
-              <button type="submit" disabled={loading || plansLoading || !currentPlan || photoUploading || idProofUploading || (tcContent && !tcAccepted)} className="btn-primary" data-testid="apply-submit-btn"
+              <button type="submit" disabled={loading || plansLoading || !currentPlan || photoUploading || idProofUploading || collegeIdUploading || (tcContent && !tcAccepted)} className="btn-primary" data-testid="apply-submit-btn"
                 style={{ width: '100%', justifyContent: 'center', padding: '14px', fontSize: '15px', opacity: (tcContent && !tcAccepted) ? 0.5 : 1 }}>
                 {loading ? 'Submitting...' : 'Submit & Proceed to Payment'}
               </button>
