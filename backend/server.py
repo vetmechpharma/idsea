@@ -3122,7 +3122,6 @@ async def admin_get_email_logs(admin=Depends(get_current_admin)):
 
 # =================== PAYMENTS ===================
 
-@api_router.post("/payments/create-order")
 async def validate_membership_payment(member_id, membership_type, currency, amount):
     if not member_id:
         raise HTTPException(400, "Save your membership application before paying")
@@ -3146,6 +3145,7 @@ async def validate_membership_payment(member_id, membership_type, currency, amou
     return expected
 
 
+@api_router.post("/payments/create-order")
 async def create_payment_order(data: PaymentOrder):
     if data.purpose == "membership" and not data.event_registration_id:
         data.amount = await validate_membership_payment(data.member_id, data.membership_type, data.currency, data.amount)
@@ -3265,9 +3265,9 @@ async def submit_utr_payment(data: dict):
     # Check for duplicate UTR
     existing = await db.payments.find_one({"utr_number": utr}, {"_id": 0})
     if existing:
-        same_application = (existing.get("member_id", "") == data.get("member_id", "")
+        same_application = (bool(data.get("member_id") or data.get("event_registration_id")) and existing.get("member_id", "") == data.get("member_id", "")
             and existing.get("event_registration_id", "") == data.get("event_registration_id", "")
-            and existing.get("member_email", "").lower() == str(data.get("email", "")).lower())
+            and str(existing.get("member_email") or "").lower() == str(data.get("email", "")).lower())
         if same_application and existing.get("status") in ("verification_pending", "paid"):
             return {"message": "Payment already submitted", "duplicate": True, "status": existing["status"]}
         raise HTTPException(409, "Transaction reference already submitted; contact IDSEA")
