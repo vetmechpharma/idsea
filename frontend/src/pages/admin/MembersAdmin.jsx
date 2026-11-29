@@ -18,6 +18,16 @@ const initForm = {
 };
 
 export default function MembersAdmin() {
+  const [membershipPlans, setMembershipPlans] = useState([]);
+  useEffect(() => {
+    axios.get(`${API}/admin/membership-plans`).then(r => setMembershipPlans(r.data || [])).catch(() => {});
+  }, []);
+  const planOptions = (current = '') => {
+    const options = membershipPlans.map(p => ({ value: p.key, label: p.label || p.key }));
+    if (current && current !== 'all' && !options.some(p => p.value === current)) options.push({ value: current, label: current });
+    return options;
+  };
+
   const [members, setMembers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -231,13 +241,11 @@ export default function MembersAdmin() {
             <option value="approved">Approved</option>
             <option value="rejected">Rejected</option>
             <option value="hold">On Hold</option>
+            <option value="expired">Expired</option>
           </select>
           <select value={typeFilter} onChange={e => setTypeFilter(e.target.value)} className="form-select" style={{ width: 'auto' }} data-testid="filter-type">
             <option value="all">All Types</option>
-            <option value="academic">Academic</option>
-            <option value="entrepreneur">Entrepreneur</option>
-            <option value="corporate">Corporate</option>
-            <option value="student">Student</option>
+            {planOptions(typeFilter).map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
           </select>
           <div style={{ display: 'flex', gap: '6px' }}>
             <button onClick={() => { axios.get(`${API}/admin/members/export/excel`, { params: { ...(statusFilter !== 'all' && { status: statusFilter }), ...(typeFilter !== 'all' && { membership_type: typeFilter }) }, responseType: 'blob', headers }).then(r => { const url = URL.createObjectURL(r.data); const a = document.createElement('a'); a.href = url; a.download = 'IDSEA_Members.xlsx'; a.click(); URL.revokeObjectURL(url); }); }}
@@ -288,7 +296,7 @@ export default function MembersAdmin() {
                     <td>{statusBadge(m.status)}</td>
                     <td style={{ fontSize: '12px', color: '#0c3c60', fontWeight: 600, fontFamily: 'monospace' }}>
                       {m.membership_id || '-'}
-                      {['student','students_membership'].includes(m.membership_type) && m.validity_end && (() => {
+                      {m.validity_end && (() => {
                         const vEnd = new Date(m.validity_end);
                         const now = new Date();
                         const daysLeft = Math.ceil((vEnd - now) / 86400000);
@@ -371,7 +379,8 @@ export default function MembersAdmin() {
             </div>
             <div style={{ display: 'grid', gap: '8px', fontSize: '13px' }}>
               {[
-                ['Membership Type', detailModal.membership_type],
+                ['Membership Type', planOptions(detailModal.membership_type).find(p => p.value === detailModal.membership_type)?.label || detailModal.membership_type],
+                 ['Validity', detailModal.validity_end ? `${detailModal.validity_start ? new Date(detailModal.validity_start).toLocaleDateString('en-IN') + ' - ' : ''}${new Date(detailModal.validity_end).toLocaleDateString('en-IN')}` : 'Not set / Lifetime'],
                 ['Qualification', detailModal.qualification],
                 ['Specialization', detailModal.specialization],
                 ['Organization', detailModal.organization],
@@ -382,7 +391,7 @@ export default function MembersAdmin() {
                   ['Graduation Year', detailModal.graduation_year],
                   ['Enrollment Number', detailModal.enrollment_number],
                   ['College ID', detailModal.college_id_verified ? 'Verified' : (detailModal.college_id_url ? 'Uploaded (Pending)' : 'Not uploaded')],
-                  ['Validity', detailModal.validity_end ? `${new Date(detailModal.validity_start).toLocaleDateString('en-IN')} - ${new Date(detailModal.validity_end).toLocaleDateString('en-IN')}` : 'Not set'],
+                  
                 ] : []),
               ].map(([l, v]) => v ? <div key={l} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 12px', background: '#f8fafc', borderRadius: '6px' }}><span style={{ color: '#6b7280' }}>{l}</span><strong style={{ color: '#111827', textTransform: 'capitalize' }}>{v}</strong></div> : null)}
             </div>
@@ -463,10 +472,7 @@ export default function MembersAdmin() {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '12px' }}>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Membership Type</label>
                 <select value={form.membership_type} onChange={e => setForm({ ...form, membership_type: e.target.value })} className="form-select">
-                  <option value="academic">Academic</option>
-                  <option value="entrepreneur">Entrepreneur</option>
-                  <option value="corporate">Corporate</option>
-                  <option value="student">Student</option>
+                  {planOptions(form.membership_type).map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
                 </select>
               </div>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Payment Status</label>
@@ -603,9 +609,7 @@ export default function MembersAdmin() {
             <p style={{ fontSize: '13px', color: '#6b7280', marginBottom: '16px' }}>Current: <strong style={{ textTransform: 'capitalize' }}>{changeTypeModal.membership_type}</strong> | ID: <strong>{changeTypeModal.membership_id}</strong></p>
             <div className="form-group"><label className="form-label">New Membership Type</label>
               <select value={newType} onChange={e => setNewType(e.target.value)} className="form-select" data-testid="new-type-select">
-                <option value="academic">Academic (ACD/IDSEA/...)</option>
-                <option value="entrepreneur">Entrepreneur (ENT/IDSEA/...)</option>
-                <option value="corporate">Corporate (COP/IDSEA/...)</option>
+                {planOptions(newType).map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
               </select>
             </div>
             <p style={{ fontSize: '12px', color: '#d97706', marginBottom: '12px' }}>A new Membership ID will be generated for the selected type.</p>
