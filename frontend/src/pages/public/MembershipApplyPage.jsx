@@ -5,6 +5,7 @@ import PublicNavbar from '../../components/public/PublicNavbar';
 import PublicFooter from '../../components/public/PublicFooter';
 import PaymentPage from '../../components/PaymentPage';
 import PhoneInput from '../../components/PhoneInput';
+import countryNames from 'react-phone-number-input/locale/en.json';
 import { CheckCircle, Upload, X, Camera, FileText, Globe, Loader2 } from 'lucide-react';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
@@ -154,7 +155,7 @@ export default function MembershipApplyPage() {
   const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
 
   const updateAddr = useCallback((which, key, val) => {
-    setForm(f => ({ ...f, [which]: { ...f[which], [key]: val } }));
+    setForm(f => ({ ...f, ...(which === 'permanent_address' && key === 'country' ? { country: val } : {}), [which]: { ...f[which], [key]: val } }));
   }, []);
 
   const toggleSameAddress = (checked) => {
@@ -428,7 +429,13 @@ export default function MembershipApplyPage() {
                 </div>
                 <div className="form-group" style={{ margin: 0 }}>
                   <label className="form-label">Phone *</label>
-                  <PhoneInput value={form.phone} onChange={(val) => setForm(f => ({ ...f, phone: val || '' }))} defaultCountry={isInternational ? 'US' : 'IN'} testId="apply-phone" />
+                  <PhoneInput value={form.phone} onChange={(val) => setForm(f => ({ ...f, phone: val || '' }))}
+                    onCountryChange={(code) => {
+                      if (!isInternational || !code || !countryNames[code]) return;
+                      const country = countryNames[code];
+                      setForm(f => ({ ...f, country, permanent_address: { ...f.permanent_address, country } }));
+                    }}
+                    defaultCountry={isInternational ? 'US' : 'IN'} testId="apply-phone" />
                 </div>
                 <div className="form-group" style={{ margin: 0 }}>
                   <label className="form-label">Qualification *</label>
