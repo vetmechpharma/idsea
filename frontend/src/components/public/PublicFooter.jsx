@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Mail, Phone, MapPin } from 'lucide-react';
+import { Link, useLocation } from 'react-router-dom';
+import { Mail, Phone, MapPin, Eye } from 'lucide-react';
 import { API } from '../../contexts/AuthContext';
 import axios from 'axios';
 
@@ -31,8 +31,31 @@ const SOCIAL_ICONS = [
   { key: 'instagram', Icon: InstagramIcon, bgHover: '#E4405F' },
 ];
 
+// Share one count request per navigation, including React effect remounts.
+let lastViewKey = null;
+let lastViewRequest = null;
+function countPublicView(key) {
+  if (lastViewKey !== key || !lastViewRequest) {
+    lastViewKey = key;
+    lastViewRequest = axios.post(API + '/public/website-views').catch(() =>
+      axios.get(API + '/public/website-views').catch(() => null));
+  }
+  return lastViewRequest;
+}
+
 export default function PublicFooter() {
   const [cms, setCms] = useState({});
+  const [views, setViews] = useState(null);
+  const location = useLocation();
+  useEffect(() => {
+    let active = true;
+    if (!location.pathname.startsWith('/admin')) {
+      countPublicView(location.key + ':' + location.pathname).then(r => {
+        if (active && Number.isSafeInteger(r?.data?.views)) setViews(r.data.views);
+      });
+    }
+    return () => { active = false; };
+  }, [location.key, location.pathname]);
   const [pc, setPc] = useState({});
 
   useEffect(() => {
@@ -154,6 +177,12 @@ export default function PublicFooter() {
 
       {/* ═══ Copyright Bar ═══ */}
       <div style={{ background: '#091f32', padding: '16px 24px', textAlign: 'center' }}>
+        {views !== null && <div data-testid="website-view-counter" style={{ marginBottom: 12, display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'center' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: '#d1d5db' }}><Eye size={16} color="#86efac" /> Total Website Views</div>
+          <div aria-label={views.toLocaleString('en-IN') + ' total website views'} style={{ display: 'flex', gap: 3, fontVariantNumeric: 'tabular-nums' }}>
+            {String(views).padStart(6, '0').split('').map((digit, index) => <span key={index} aria-hidden="true" style={{ background: '#193b53', borderRadius: 4, padding: '5px 7px', fontSize: 17, fontWeight: 700, color: 'white' }}>{digit}</span>)}
+          </div>
+        </div>
         <p style={{ margin: '0 0 6px', fontSize: '12px', color: 'rgba(255,255,255,0.45)', fontFamily: 'Inter, sans-serif' }}>
           &copy; {new Date().getFullYear()} {pc.copyright_text || 'Indian Dairy Scientists and Entrepreneurs Association (IDSEA). All rights reserved.'}
         </p>
