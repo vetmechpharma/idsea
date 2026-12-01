@@ -126,6 +126,7 @@ class Member(BaseModel):
     state: Optional[str] = ""
     country: Optional[str] = "India"
     phone: Optional[str] = ""
+    alternate_phone: Optional[str] = ""
     email: str
     photo_url: Optional[str] = ""
     identity_proof_url: Optional[str] = ""
@@ -160,6 +161,7 @@ class MemberCreate(BaseModel):
     state: Optional[str] = ""
     country: Optional[str] = "India"
     phone: Optional[str] = ""
+    alternate_phone: Optional[str] = ""
     email: str
     photo_url: Optional[str] = ""
     identity_proof_url: Optional[str] = ""
@@ -183,6 +185,7 @@ class MemberUpdate(BaseModel):
     address: Optional[str] = None
     state: Optional[str] = None
     phone: Optional[str] = None
+    alternate_phone: Optional[str] = None
     email: Optional[str] = None
     photo_url: Optional[str] = None
     membership_type: Optional[str] = None
