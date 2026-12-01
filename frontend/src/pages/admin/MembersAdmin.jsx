@@ -5,6 +5,8 @@ import { API } from '../../contexts/AuthContext';
 import { FileUpload } from '../../components/admin/FileUpload';
 import PhoneInput from '../../components/PhoneInput';
 import ReactQuill from 'react-quill-new';
+import MemberAddressPrint from '../../components/admin/MemberAddressPrint';
+import { Printer } from 'lucide-react';
 import 'react-quill-new/dist/quill.snow.css';
 
 const PREFIXES = ['', 'Dr.', 'Mr.', 'Mrs.', 'Ms.', 'Prof.', 'Shri', 'Smt.'];
@@ -12,7 +14,7 @@ const STATES = ['', 'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Ch
 
 const emptyAddr = { line1: '', line2: '', line3: '', state: '', district: '', pincode: '' };
 const initForm = {
-  prefix: '', name: '', email: '', phone: '', qualification: '', specialization: '', organization: '',
+  prefix: '', name: '', email: '', phone: '', alternate_phone: '', qualification: '', specialization: '', organization: '',
   permanent_address: { ...emptyAddr }, contact_address: { ...emptyAddr }, contact_same_as_permanent: false,
   state: '', photo_url: '', membership_type: 'academic', payment_status: 'pending', membership_id: ''
 };
@@ -46,6 +48,8 @@ export default function MembersAdmin() {
   const [verifyModal, setVerifyModal] = useState(null);
   const [verifyLoading, setVerifyLoading] = useState(false);
   const [page, setPage] = useState(1);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [printJob, setPrintJob] = useState(null);
   const PER_PAGE = 20;
 
   const token = localStorage.getItem('idsea_token');
@@ -62,6 +66,7 @@ export default function MembersAdmin() {
     // Sort by newest first
     const sorted = (r.data || []).sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
     setMembers(sorted);
+    setSelectedIds([]);
     setPage(1);
     setLoading(false);
   };
@@ -74,7 +79,7 @@ export default function MembersAdmin() {
   const openEdit = (m) => {
     setEditMember(m);
     setForm({
-      prefix: m.prefix || '', name: m.name, email: m.email, phone: m.phone || '',
+      prefix: m.prefix || '', name: m.name, email: m.email, phone: m.phone || '', alternate_phone: m.alternate_phone || '',
       qualification: m.qualification || '', specialization: m.specialization || '', organization: m.organization || '',
       permanent_address: m.permanent_address || { ...emptyAddr },
       contact_address: m.contact_address || { ...emptyAddr },
@@ -260,11 +265,18 @@ export default function MembersAdmin() {
         </div>
       </div>
 
+      <div className="admin-card" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', marginBottom: 12 }}>
+        <label><input type="checkbox" disabled={loading || !members.length} checked={members.length > 0 && members.every(m => selectedIds.includes(m.id))} onChange={e => setSelectedIds(e.target.checked ? members.map(m=>m.id) : [])}/> Select all loaded filtered members ({members.length})</label>
+        <span>{selectedIds.length} selected</span>
+        <button className="btn-secondary" disabled={loading || !selectedIds.length} onClick={()=>setPrintJob({mode:'bulk',members:members.filter(m=>selectedIds.includes(m.id))})}><Printer size={15}/> Bulk Address Print (A4)</button>
+        {members.length >= 1000 && <small>Only the first 1,000 matching records are loaded. Narrow filters to print remaining members.</small>}
+      </div>
       {/* Table */}
       <div style={{ overflowX: 'auto' }}>
         <table className="admin-table" data-testid="members-table">
           <thead>
             <tr>
+              <th aria-label="Select member">Select</th>
               <th>Member</th>
               <th>Type</th>
               <th>Organization</th>
@@ -276,10 +288,11 @@ export default function MembersAdmin() {
             </tr>
           </thead>
           <tbody>
-            {loading ? <tr><td colSpan={8} style={{ textAlign: 'center', padding: '40px', color: '#9ca3af' }}>Loading...</td></tr>
-              : members.length === 0 ? <tr><td colSpan={8} style={{ textAlign: 'center', padding: '40px', color: '#9ca3af' }}>No members found</td></tr>
+            {loading ? <tr><td colSpan={9} style={{ textAlign: 'center', padding: '40px', color: '#9ca3af' }}>Loading...</td></tr>
+              : members.length === 0 ? <tr><td colSpan={9} style={{ textAlign: 'center', padding: '40px', color: '#9ca3af' }}>No members found</td></tr>
                 : members.slice((page - 1) * PER_PAGE, page * PER_PAGE).map(m => (
                   <tr key={m.id} data-testid={`member-row-${m.id}`}>
+                    <td><input type="checkbox" aria-label={`Select ${m.name}`} checked={selectedIds.includes(m.id)} onChange={e=>setSelectedIds(ids=>e.target.checked?[...new Set([...ids,m.id])]:ids.filter(id=>id!==m.id))}/></td>
                     <td>
                       <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
                         {m.photo_url ? <img src={m.photo_url.startsWith('/api') ? `${API.replace('/api', '')}${m.photo_url}` : m.photo_url} alt="" style={{ width: '34px', height: '34px', borderRadius: '50%', objectFit: 'cover' }} /> : <div style={{ width: '34px', height: '34px', borderRadius: '50%', background: '#0c3c60', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '13px', flexShrink: 0, fontFamily: 'Poppins' }}>{m.name?.charAt(0)}</div>}
@@ -319,6 +332,7 @@ export default function MembersAdmin() {
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', flexWrap: 'wrap' }}>
+                        <button onClick={()=>setPrintJob({mode:'single',members:[m]})} title="Print address envelope" aria-label={`Print address for ${m.name}`} style={{background:'#f0f9ff',color:'#0c3c60',border:'none',padding:5,borderRadius:6,cursor:'pointer'}}><Printer size={14}/></button>
                         <button onClick={() => setDetailModal(m)} title="View" data-testid={`view-member-${m.id}`} style={{ background: '#f0f9ff', color: '#0c3c60', border: 'none', padding: '5px', borderRadius: '6px', cursor: 'pointer' }}><Eye size={14} /></button>
                         {(m.status === 'pending' || m.status === 'hold') && (
                           <button onClick={() => { if (isStudentUnverified(m)) { showToast('Verify student college ID before approving'); return; } handleAction(m.id, 'approve'); }} data-testid={`approve-${m.id}`} title={isStudentUnverified(m) ? 'Verify college ID first' : 'Approve'} style={{ background: isStudentUnverified(m) ? '#f3f4f6' : '#d1fae5', color: isStudentUnverified(m) ? '#9ca3af' : '#065f46', border: 'none', padding: '5px 8px', borderRadius: '6px', cursor: isStudentUnverified(m) ? 'not-allowed' : 'pointer', fontSize: '11px', fontWeight: 700, fontFamily: 'Poppins', opacity: isStudentUnverified(m) ? 0.6 : 1 }}><Check size={13} /></button>
@@ -362,6 +376,7 @@ export default function MembersAdmin() {
       <div style={{ marginTop: '12px', fontSize: '13px', color: '#9ca3af', fontFamily: 'Inter' }}>Showing {members.length} records</div>
 
       {/* Detail Modal */}
+      {printJob && <MemberAddressPrint key={printJob.mode} members={printJob.members} plans={membershipPlans} mode={printJob.mode} onClose={()=>setPrintJob(null)}/>}
       {detailModal && (
         <div className="modal-overlay">
           <div className="modal-content" style={{ maxWidth: '600px' }}>
@@ -373,7 +388,7 @@ export default function MembersAdmin() {
               {detailModal.photo_url ? <img src={detailModal.photo_url.startsWith('/api') ? `${API.replace('/api', '')}${detailModal.photo_url}` : detailModal.photo_url} alt="" style={{ width: '64px', height: '64px', borderRadius: '50%', objectFit: 'cover' }} /> : <div style={{ width: '64px', height: '64px', borderRadius: '50%', background: '#0c3c60', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '20px', fontFamily: 'Poppins' }}>{detailModal.name?.charAt(0)}</div>}
               <div>
                 <div style={{ fontFamily: 'Poppins', fontWeight: 700, fontSize: '18px', color: '#111827' }}>{detailModal.prefix ? `${detailModal.prefix} ` : ''}{detailModal.name}</div>
-                <div style={{ fontSize: '13px', color: '#6b7280' }}>{detailModal.email} | {detailModal.phone || '-'}</div>
+                <div style={{ fontSize: '13px', color: '#6b7280' }}>{detailModal.email} | {detailModal.phone || '-'}{detailModal.alternate_phone && ` | Alternate: ${detailModal.alternate_phone}`}</div>
                 <div style={{ marginTop: '4px' }}>{statusBadge(detailModal.status)} <span style={{ marginLeft: '8px', fontFamily: 'monospace', color: '#0c3c60', fontWeight: 600, fontSize: '13px' }}>{detailModal.membership_id || ''}</span></div>
               </div>
             </div>
@@ -454,7 +469,8 @@ export default function MembersAdmin() {
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Email *</label><input type="email" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} className="form-input" required /></div>
-              <div className="form-group" style={{ margin: 0 }}><label className="form-label">Phone</label><PhoneInput value={form.phone} onChange={(val) => setForm({ ...form, phone: val || '' })} testId="member-phone" /></div>
+              <div className="form-group" style={{ margin: 0 }}><label className="form-label">Phone</label><PhoneInput value={form.phone} onChange={(val) => setForm(f=>({ ...f, phone: val || '' }))} testId="member-phone" /></div>
+              <div className="form-group" style={{margin:0}}><label className="form-label">Alternate Phone (optional)</label><PhoneInput value={form.alternate_phone} onChange={val=>setForm(f=>({...f,alternate_phone:val||''}))} testId="member-alternate-phone"/></div>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Qualification</label><input value={form.qualification} onChange={e => setForm({ ...form, qualification: e.target.value })} className="form-input" /></div>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Specialization</label><input value={form.specialization} onChange={e => setForm({ ...form, specialization: e.target.value })} className="form-input" /></div>
               <div className="form-group" style={{ margin: 0, gridColumn: '1 / -1' }}><label className="form-label">Organization</label><input value={form.organization} onChange={e => setForm({ ...form, organization: e.target.value })} className="form-input" /></div>
