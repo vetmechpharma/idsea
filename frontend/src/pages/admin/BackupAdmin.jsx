@@ -8,6 +8,8 @@ export default function BackupAdmin() {
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState('');
   const [restoring, setRestoring] = useState('');
+  const [validation, setValidation] = useState(null);
+  const [accessError, setAccessError] = useState('');
   const [showFactoryReset, setShowFactoryReset] = useState(false);
   const [resetConfirm, setResetConfirm] = useState('');
   const [resetOptions, setResetOptions] = useState({ keep_admin: true, clear_uploads: false });
@@ -18,8 +20,8 @@ export default function BackupAdmin() {
   const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(''), 4000); };
 
   const loadInfo = () => {
-    setLoading(true);
-    axios.get(`${API}/admin/backup/info`).then(r => { setInfo(r.data); setLoading(false); }).catch(() => setLoading(false));
+    setLoading(true); setAccessError('');
+    axios.get(`${API}/admin/backup/info`).then(r => { setInfo(r.data); setLoading(false); }).catch(e => { setAccessError(e.response?.data?.detail || 'Unable to load backup information'); setInfo(null); setLoading(false); });
   };
   useEffect(() => { loadInfo(); }, []);
 
@@ -44,7 +46,7 @@ export default function BackupAdmin() {
     const file = fileRef.current?.files[0];
     if (!file) { showToast('Select a ZIP file first'); return; }
     if (!file.name.endsWith('.zip')) { showToast('Only ZIP files accepted'); return; }
-    if (!window.confirm(`Restore ${type} from "${file.name}"? This will OVERWRITE existing ${type === 'database' ? 'data' : 'files'}.`)) return;
+    setValidation(null);
 
     setRestoring(type);
     const formData = new FormData();
@@ -54,10 +56,10 @@ export default function BackupAdmin() {
         headers: { 'Content-Type': 'multipart/form-data' },
         timeout: 120000,
       });
+      setValidation(r.data);
       showToast(r.data.message);
       fileRef.current.value = '';
-      loadInfo();
-    } catch (e) { showToast('Restore failed: ' + (e.response?.data?.detail || e.message)); }
+    } catch (e) { showToast('Validation failed: ' + (e.response?.data?.detail || e.message)); }
     setRestoring('');
   };
 
@@ -83,6 +85,7 @@ export default function BackupAdmin() {
   const inputS = { width: '100%', padding: '8px 12px', border: '1px solid #d1d5db', borderRadius: '8px', fontSize: '13px', boxSizing: 'border-box' };
 
   if (loading) return <div className="loading-spinner">Loading...</div>;
+  if (accessError) return <div role="alert" style={{ padding: 24, color: "#991b1b" }}>{accessError}</div>;
 
   return (
     <div data-testid="backup-admin">
@@ -126,7 +129,7 @@ export default function BackupAdmin() {
             </div>
             <div>
               <h3 style={{ fontFamily: 'Poppins', fontSize: '15px', fontWeight: 700, color: '#111827', margin: 0 }}>Database Backup</h3>
-              <p style={{ fontSize: '12px', color: '#6b7280', margin: 0 }}>All collections as JSON in ZIP</p>
+              <p style={{ fontSize: '12px', color: '#6b7280', margin: 0 }}>All current collections · SHA-256 manifest · JSON ZIP</p>
             </div>
           </div>
           {info && (
@@ -172,13 +175,13 @@ export default function BackupAdmin() {
       <div style={{ ...cardS, marginBottom: '24px' }} data-testid="restore-section">
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '16px' }}>
           <Upload size={20} style={{ color: '#d97706' }} />
-          <h3 style={{ fontFamily: 'Poppins', fontSize: '15px', fontWeight: 700, color: '#111827', margin: 0 }}>Restore from Backup</h3>
+          <h3 style={{ fontFamily: 'Poppins', fontSize: '15px', fontWeight: 700, color: '#111827', margin: 0 }}>Validate Backup Before Restore</h3>
         </div>
 
         <div style={{ background: '#fef3c7', borderRadius: '8px', padding: '12px', marginBottom: '16px', display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
           <AlertTriangle size={16} style={{ color: '#92400e', flexShrink: 0, marginTop: '2px' }} />
           <p style={{ fontSize: '12px', color: '#92400e', margin: 0, lineHeight: 1.6 }}>
-            <strong>Warning:</strong> Restoring will <strong>OVERWRITE</strong> existing data. Make sure you have a current backup before restoring. Database restore replaces entire collections. Uploads restore adds/overwrites files.
+            <strong>Safety:</strong> Browser validation does not overwrite live data. Production restoration must be performed offline after a verified backup and a test restore. Downloaded ZIPs contain confidential data; store them securely.
           </p>
         </div>
 
@@ -186,7 +189,7 @@ export default function BackupAdmin() {
           <div style={{ background: '#f0f9ff', borderRadius: '8px', padding: '12px', marginBottom: '16px' }}>
             <div style={{ fontSize: '12px', color: '#0369a1', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}><Info size={13} /> <strong>Restore Paths (for manual restore via SSH)</strong></div>
             <div style={{ fontSize: '11px', color: '#374151', fontFamily: 'monospace' }}>
-              <div>Database: <strong>mongorestore --db idsea_db &lt;backup_folder&gt;</strong></div>
+              <div>Database: <strong>Use a verified native MongoDB backup and an isolated restore first. JSON ZIPs require the documented JSON recovery procedure.</strong></div>
               <div>Uploads: <strong>{info.uploads.restore_path}</strong></div>
             </div>
           </div>
@@ -194,25 +197,32 @@ export default function BackupAdmin() {
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
           <div>
-            <label style={labelS}>Restore Database (ZIP)</label>
+            <label style={labelS}>Validate Database (ZIP)</label>
             <input ref={dbFileRef} type="file" accept=".zip" style={inputS} data-testid="restore-db-file" />
             <button onClick={() => handleRestore('database')} className="btn-secondary" disabled={!!restoring} style={{ marginTop: '8px', width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }} data-testid="restore-db-btn">
               {restoring === 'database' ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
-              {restoring === 'database' ? 'Restoring...' : 'Restore Database'}
+              {restoring === 'database' ? 'Validating...' : 'Validate Database'}
             </button>
           </div>
           <div>
-            <label style={labelS}>Restore Uploads (ZIP)</label>
+            <label style={labelS}>Validate Uploads (ZIP)</label>
             <input ref={uploadsFileRef} type="file" accept=".zip" style={inputS} data-testid="restore-uploads-file" />
             <button onClick={() => handleRestore('uploads')} className="btn-secondary" disabled={!!restoring} style={{ marginTop: '8px', width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }} data-testid="restore-uploads-btn">
               {restoring === 'uploads' ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
-              {restoring === 'uploads' ? 'Restoring...' : 'Restore Uploads'}
+              {restoring === 'uploads' ? 'Validating...' : 'Validate Uploads'}
             </button>
           </div>
         </div>
       </div>
 
-      {/* Factory Reset */}
+      {validation && <div style={{ ...cardS, marginBottom: '24px' }} role="status">
+        <h3 style={{ color: '#166534' }}>Backup validation successful</h3>
+        <p>{validation.count} {validation.kind === 'database' ? 'collections' : 'files'} checked. {validation.verified_manifest ? 'Manifest checksums matched.' : 'Legacy archive: no checksum manifest.'}</p>
+        <p>{validation.warning}</p>
+        <p><strong>No production records or files changed.</strong></p>
+      </div>}
+
+      {/* Factory Reset is disabled on the server unless explicitly enabled. */}
       <div style={{ ...cardS, border: '2px solid #fca5a5' }} data-testid="factory-reset-card">
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px' }}>
           <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: '#fef2f2', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -220,7 +230,7 @@ export default function BackupAdmin() {
           </div>
           <div>
             <h3 style={{ fontFamily: 'Poppins', fontSize: '15px', fontWeight: 700, color: '#dc2626', margin: 0 }}>Factory Reset</h3>
-            <p style={{ fontSize: '12px', color: '#6b7280', margin: 0 }}>Delete ALL data and start fresh. This cannot be undone.</p>
+            <p style={{ fontSize: '12px', color: '#6b7280', margin: 0 }}>Disabled by default on the server. Destructive action; use only in a controlled maintenance window.</p>
           </div>
         </div>
 

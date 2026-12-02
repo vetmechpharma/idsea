@@ -6010,165 +6010,230 @@ import json as json_lib
 from bson import json_util
 
 
+# Backup archives are sensitive. Never store them under UPLOAD_DIR.
+def require_backup_admin(admin=Depends(get_current_admin)):
+    if admin.get("role") != "super_admin":
+        raise HTTPException(403, "Only super administrators can access backup and recovery")
+    return admin
+
+
+async def backup_collection_names():
+    return sorted(n for n in await db.list_collection_names(filter={"type": "collection"})
+                  if not n.startswith("system."))
+
+
+def backup_file_response(path, kind):
+    return FileResponse(path, media_type="application/zip",
+                        filename=f"idsea_{kind}_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip",
+                        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+                        background=BackgroundTask(lambda: os.remove(path)))
+
+
 @api_router.get("/admin/backup/database")
-async def admin_backup_database(admin=Depends(get_current_admin)):
-    """Download full MongoDB database as JSON ZIP"""
-    collections = ["admins", "members", "events", "event_details", "event_registrations",
-                    "executive_committee", "cms_settings", "page_contents", "news", "gallery_albums",
-                    "publications", "payments", "payment_settings", "email_templates", "email_logs",
-                    "email_queue", "smtp_settings", "certificate_records", "certificate_templates",
-                    "whatsapp_settings", "whatsapp_campaigns", "slider_settings", "membership_plans"]
+async def admin_backup_database(admin=Depends(require_backup_admin)):
+    """Export every current application collection, without truncation."""
+    fd, path = tempfile.mkstemp(suffix=".zip")
+    os.close(fd)
+    try:
+        manifest = {}
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+            for name in await backup_collection_names():
+                digest = hashlib.sha256()
+                count = 0
+                with zf.open(f"{name}.json", "w", force_zip64=True) as out:
+                    def write(chunk):
+                        out.write(chunk)
+                        digest.update(chunk)
+                    write(b"[")
+                    async for doc in db[name].find({}):
+                        if count:
+                            write(b",\n")
+                        write(json_util.dumps(doc).encode("utf-8"))
+                        count += 1
+                    write(b"]")
+                manifest[name] = {"count": count, "sha256": digest.hexdigest()}
+            zf.writestr("_backup_info.json", json_lib.dumps({
+                "format_version": 2, "kind": "database", "backup_date": now_iso(),
+                "db_name": db.name, "collections": list(manifest), "manifest": manifest,
+                "consistent_snapshot": False
+            }))
+        return backup_file_response(path, "db")
+    except Exception:
+        os.unlink(path)
+        logging.exception("Database backup failed")
+        raise HTTPException(500, "Database backup failed; no partial backup was returned")
 
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
-    with zipfile.ZipFile(tmp.name, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for coll_name in collections:
-            try:
-                docs = await db[coll_name].find({}).to_list(100000)
-                json_str = json_util.dumps(docs, indent=2)
-                zf.writestr(f"{coll_name}.json", json_str)
-            except Exception:
-                pass
+
+def backup_upload_paths():
+    if UPLOAD_DIR.exists():
+        for path in UPLOAD_DIR.rglob("*"):
+            if path.is_symlink():
+                raise ValueError("Symbolic links are not supported in uploads backups")
+            if path.is_file():
+                yield path
+
+
+def create_upload_backup(path):
+    manifest = {}
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+        for source in backup_upload_paths():
+            name = source.relative_to(UPLOAD_DIR).as_posix()
+            if name == "_backup_info.json":
+                raise ValueError("Reserved backup filename")
+            digest = hashlib.sha256()
+            size = 0
+            with source.open("rb") as inp, zf.open(name, "w", force_zip64=True) as out:
+                for chunk in iter(lambda: inp.read(1024 * 1024), b""):
+                    out.write(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
+            manifest[name] = {"size": size, "sha256": digest.hexdigest()}
         zf.writestr("_backup_info.json", json_lib.dumps({
-            "backup_date": now_iso(),
-            "backup_by": admin["email"],
-            "db_name": db.name,
-            "collections": collections
-        }, indent=2))
-
-    return FileResponse(tmp.name, media_type="application/zip",
-                        filename=f"idsea_db_backup_{datetime.now().strftime('%Y%m%d_%H%M')}.zip",
-                        background=BackgroundTask(lambda: os.remove(tmp.name)))
+            "format_version": 2, "kind": "uploads", "backup_date": now_iso(),
+            "file_count": len(manifest), "manifest": manifest
+        }))
 
 
 @api_router.get("/admin/backup/uploads")
-async def admin_backup_uploads(admin=Depends(get_current_admin)):
-    """Download all uploaded files as ZIP"""
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
-    with zipfile.ZipFile(tmp.name, 'w', zipfile.ZIP_DEFLATED) as zf:
-        upload_path = UPLOAD_DIR
-        if upload_path.exists():
-            for file_path in upload_path.rglob("*"):
-                if file_path.is_file():
-                    arcname = str(file_path.relative_to(upload_path))
-                    zf.write(str(file_path), arcname)
-        zf.writestr("_backup_info.json", json_lib.dumps({
-            "backup_date": now_iso(),
-            "backup_by": admin["email"],
-            "uploads_path": str(upload_path),
-            "file_count": sum(1 for f in upload_path.rglob("*") if f.is_file()) if upload_path.exists() else 0
-        }, indent=2))
-
-    return FileResponse(tmp.name, media_type="application/zip",
-                        filename=f"idsea_uploads_backup_{datetime.now().strftime('%Y%m%d_%H%M')}.zip",
-                        background=BackgroundTask(lambda: os.remove(tmp.name)))
+async def admin_backup_uploads(admin=Depends(require_backup_admin)):
+    fd, path = tempfile.mkstemp(suffix=".zip")
+    os.close(fd)
+    try:
+        await asyncio.to_thread(create_upload_backup, path)
+        return backup_file_response(path, "uploads")
+    except Exception:
+        os.unlink(path)
+        logging.exception("Uploads backup failed")
+        raise HTTPException(500, "Uploads backup failed; no partial backup was returned")
 
 
 @api_router.get("/admin/backup/info")
-async def admin_backup_info(admin=Depends(get_current_admin)):
-    """Get backup info — file counts, DB stats, restore paths"""
-    collections_info = {}
-    for coll_name in ["admins", "members", "events", "event_details", "event_registrations",
-                       "executive_committee", "cms_settings", "page_contents", "news", "gallery_albums",
-                       "publications", "payments", "email_templates", "email_logs", "certificate_records"]:
-        try:
-            count = await db[coll_name].count_documents({})
-            collections_info[coll_name] = count
-        except Exception:
-            collections_info[coll_name] = 0
-
-    upload_count = sum(1 for f in UPLOAD_DIR.rglob("*") if f.is_file()) if UPLOAD_DIR.exists() else 0
-    upload_size_mb = round(sum(f.stat().st_size for f in UPLOAD_DIR.rglob("*") if f.is_file()) / (1024*1024), 2) if UPLOAD_DIR.exists() else 0
-
+async def admin_backup_info(admin=Depends(require_backup_admin)):
+    collections = {name: await db[name].count_documents({}) for name in await backup_collection_names()}
+    paths = list(backup_upload_paths())
     return {
-        "database": {
-            "name": db.name,
-            "collections": collections_info,
-            "total_documents": sum(collections_info.values()),
-        },
-        "uploads": {
-            "path": str(UPLOAD_DIR),
-            "restore_path": "/var/www/idsea/backend/uploads/",
-            "file_count": upload_count,
-            "size_mb": upload_size_mb,
-        },
+        "database": {"name": db.name, "collections": collections, "total_documents": sum(collections.values())},
+        "uploads": {"file_count": len(paths), "size_mb": round(sum(p.stat().st_size for p in paths) / 1048576, 2),
+                    "path": str(UPLOAD_DIR), "restore_path": str(UPLOAD_DIR)},
         "restore_instructions": {
-            "database": "Upload the database backup ZIP. Each JSON file inside will replace the corresponding MongoDB collection.",
-            "uploads": "Upload the uploads backup ZIP. Files will be extracted to the uploads directory, restoring all images and documents.",
+            "database": "Validate ZIP here. Production restoration requires an offline maintenance window.",
+            "uploads": "Validate ZIP here. Production files are not overwritten through the browser."
         }
     }
 
 
-@api_router.post("/admin/restore/database")
-async def admin_restore_database(file: UploadFile = File(...), admin=Depends(get_current_admin)):
-    """Restore MongoDB database from backup ZIP"""
-    if not file.filename.endswith('.zip'):
-        raise HTTPException(status_code=400, detail="Only ZIP files accepted")
+# Bounded read-only validation. Production restoration is deliberately an offline operation.
+BACKUP_MAX_BYTES = int(os.environ.get("IDSEA_BACKUP_MAX_BYTES", str(512 * 1024 * 1024)))
+BACKUP_MAX_EXPANDED = int(os.environ.get("IDSEA_BACKUP_MAX_EXPANDED", str(2 * 1024 * 1024 * 1024)))
 
-    tmp_path = f"/tmp/idsea_restore_{uuid.uuid4().hex}.zip"
-    with open(tmp_path, 'wb') as f:
-        content = await file.read()
-        f.write(content)
 
-    restored = []
+def inspect_backup_archive(path, kind):
+    from pathlib import PurePosixPath
+    import stat
+    with zipfile.ZipFile(path) as zf:
+        entries = zf.infolist()
+        if len(entries) > 100000 or sum(e.file_size for e in entries) > BACKUP_MAX_EXPANDED:
+            raise ValueError("Archive exceeds validation limits")
+        seen = set()
+        for entry in entries:
+            name = entry.filename
+            parts = PurePosixPath(name).parts
+            if (not name or name.startswith("/") or "\\" in name or ":" in name
+                    or ".." in parts or name in seen
+                    or stat.S_ISLNK(entry.external_attr >> 16)
+                    or entry.flag_bits & 1):
+                raise ValueError("Unsafe or duplicate archive entry")
+            seen.add(name)
+        if "_backup_info.json" not in seen:
+            raise ValueError("Backup manifest missing")
+        if zf.getinfo("_backup_info.json").file_size > 16 * 1024 * 1024:
+            raise ValueError("Backup manifest exceeds limit")
+        meta = json_lib.loads(zf.read("_backup_info.json"))
+        if not isinstance(meta, dict):
+            raise ValueError("Invalid manifest")
+        version = meta.get("format_version", 1)
+        if version not in (1, 2) or (version == 2 and meta.get("kind") != kind):
+            raise ValueError("Incorrect backup format or type")
+        manifest = meta.get("manifest", {})
+        actual = {}
+        for entry in entries:
+            name = entry.filename
+            if name == "_backup_info.json" or entry.is_dir():
+                continue
+            if kind == "database":
+                if not re.fullmatch(r"[A-Za-z0-9_-]+\.json", name):
+                    raise ValueError("Invalid collection filename")
+                if entry.file_size > 128 * 1024 * 1024:
+                    raise ValueError("Collection exceeds browser validation limit; use offline tools")
+                raw = zf.read(entry)
+                docs = json_util.loads(raw.decode("utf-8"))
+                if not isinstance(docs, list) or any(not isinstance(d, dict) for d in docs):
+                    raise ValueError("Invalid collection document list")
+                ids = [json_util.dumps(d["_id"], sort_keys=True) for d in docs if "_id" in d]
+                if len(ids) != len(set(ids)):
+                    raise ValueError("Duplicate document identifiers")
+                actual[name[:-5]] = {"count": len(docs), "sha256": hashlib.sha256(raw).hexdigest()}
+            else:
+                digest = hashlib.sha256()
+                size = 0
+                with zf.open(entry) as inp:
+                    for chunk in iter(lambda: inp.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                        size += len(chunk)
+                actual[name] = {"size": size, "sha256": digest.hexdigest()}
+        if version == 2 and actual != manifest:
+            raise ValueError("Backup manifest does not match archive contents")
+        return {"message": "Backup validated. No live data was changed.", "kind": kind,
+                "format_version": version, "verified_manifest": version == 2,
+                "count": len(actual), "items": actual,
+                "warning": "Legacy backups may omit collections." if version == 1 else
+                           "Checksums verify consistency, not authenticity. Use only trusted backups."}
+
+
+async def validate_uploaded_backup(file, kind):
+    if not (file.filename or "").lower().endswith(".zip"):
+        raise HTTPException(400, "Only ZIP files accepted")
+    fd, path = tempfile.mkstemp(suffix=".zip")
     try:
-        with zipfile.ZipFile(tmp_path, 'r') as zf:
-            for name in zf.namelist():
-                if name.startswith('_') or not name.endswith('.json'):
-                    continue
-                coll_name = name.replace('.json', '')
-                json_str = zf.read(name).decode('utf-8')
-                docs = json_util.loads(json_str)
-                if docs:
-                    await db[coll_name].delete_many({})
-                    await db[coll_name].insert_many(docs)
-                    restored.append(f"{coll_name}: {len(docs)} documents")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Restore failed: {str(e)}")
+        size = 0
+        with os.fdopen(fd, "wb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > BACKUP_MAX_BYTES:
+                    raise HTTPException(413, "Backup exceeds browser validation limit")
+                out.write(chunk)
+        return await asyncio.to_thread(inspect_backup_archive, path, kind)
+    except HTTPException:
+        raise
+    except (ValueError, TypeError, KeyError, RuntimeError, OSError, zipfile.BadZipFile):
+        logging.warning("Invalid %s backup archive", kind)
+        raise HTTPException(400, "Invalid, damaged, unsafe or incompatible backup archive")
     finally:
-        os.remove(tmp_path)
+        os.unlink(path)
+        await file.close()
 
-    return {"message": "Database restored successfully", "restored": restored}
+
+@api_router.post("/admin/restore/database")
+async def admin_restore_database(file: UploadFile = File(...), admin=Depends(require_backup_admin)):
+    return await validate_uploaded_backup(file, "database")
 
 
 @api_router.post("/admin/restore/uploads")
-async def admin_restore_uploads(file: UploadFile = File(...), admin=Depends(get_current_admin)):
-    """Restore uploads folder from backup ZIP"""
-    if not file.filename.endswith('.zip'):
-        raise HTTPException(status_code=400, detail="Only ZIP files accepted")
-
-    tmp_path = f"/tmp/idsea_uploads_restore_{uuid.uuid4().hex}.zip"
-    with open(tmp_path, 'wb') as f:
-        content = await file.read()
-        f.write(content)
-
-    file_count = 0
-    try:
-        with zipfile.ZipFile(tmp_path, 'r') as zf:
-            for name in zf.namelist():
-                if name == '_backup_info.json':
-                    continue
-                target = UPLOAD_DIR / name
-                # Prevent zip-slip attack
-                if not str(target.resolve()).startswith(str(UPLOAD_DIR.resolve())):
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with zf.open(name) as src, open(target, 'wb') as dst:
-                    dst.write(src.read())
-                file_count += 1
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Restore failed: {str(e)}")
-    finally:
-        os.remove(tmp_path)
-
-    return {"message": f"Uploads restored: {file_count} files", "count": file_count, "path": str(UPLOAD_DIR)}
+async def admin_restore_uploads(file: UploadFile = File(...), admin=Depends(require_backup_admin)):
+    return await validate_uploaded_backup(file, "uploads")
 
 
 @api_router.post("/admin/factory-reset")
-async def admin_factory_reset(data: dict, admin=Depends(get_current_admin)):
+async def admin_factory_reset(data: dict, admin=Depends(require_backup_admin)):
     """Factory reset — delete ALL data. Requires confirmation code."""
     if data.get("confirm") != "DELETE_ALL_DATA":
         raise HTTPException(status_code=400, detail="Send {\"confirm\": \"DELETE_ALL_DATA\"} to confirm")
 
+    if os.environ.get("IDSEA_ENABLE_FACTORY_RESET") != "true":
+        raise HTTPException(403, "Factory reset is disabled on this server")
     keep_admin = data.get("keep_admin", True)
     collections_cleared = []
 
