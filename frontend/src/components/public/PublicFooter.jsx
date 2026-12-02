@@ -182,7 +182,7 @@ export default function PublicFooter() {
           <div aria-label={views.toLocaleString('en-IN') + ' total website views'} style={{ display: 'flex', gap: 3, fontVariantNumeric: 'tabular-nums' }}>
             {String(views).padStart(6, '0').split('').map((digit, index) => <span key={index} aria-hidden="true" style={{ background: '#193b53', borderRadius: 4, padding: '5px 7px', fontSize: 17, fontWeight: 700, color: 'white' }}>{digit}</span>)}
           </div>
-        </div>
+        </div>}
         <p style={{ margin: '0 0 6px', fontSize: '12px', color: 'rgba(255,255,255,0.45)', fontFamily: 'Inter, sans-serif' }}>
           &copy; {new Date().getFullYear()} {pc.copyright_text || 'Indian Dairy Scientists and Entrepreneurs Association (IDSEA). All rights reserved.'}
         </p>
