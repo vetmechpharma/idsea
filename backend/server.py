@@ -1618,6 +1618,37 @@ async def get_public_advisory_board():
     return members
 
 
+# Persistent public page-view counter. The opening balance is supplied by IDSEA.
+# Initialization only inserts a missing record; no startup or deployment resets it.
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
+
+async def website_counter_record():
+    try:
+        await db.website_counters.update_one(
+            {"_id": "public_views"},
+            {"$setOnInsert": {"views": 10345, "opening_balance": 10345, "created_at": now_iso()}},
+            upsert=True
+        )
+    except DuplicateKeyError:
+        pass  # Another worker initialized the same singleton.
+
+@api_router.get("/public/website-views")
+async def public_website_views():
+    await website_counter_record()
+    record = await db.website_counters.find_one({"_id": "public_views"})
+    return {"views": record["views"]}
+
+@api_router.post("/public/website-views")
+async def increment_website_views():
+    await website_counter_record()
+    record = await db.website_counters.find_one_and_update(
+        {"_id": "public_views"}, {"$inc": {"views": 1}},
+        return_document=ReturnDocument.AFTER
+    )
+    return {"views": record["views"]}
+
+
 @api_router.get("/public/cms")
 async def get_public_cms():
     settings = await db.cms_settings.find_one({}, {"_id": 0})
