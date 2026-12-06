@@ -281,6 +281,7 @@ class EventRegistration(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     event_id: str
     custom_responses: List[dict] = Field(default_factory=list)
+    delegate_id: Optional[str] = None
     currency: Optional[str] = None
     registration_category_label: Optional[str] = ""
     fee_tier_name: Optional[str] = ""
@@ -576,7 +577,7 @@ async def get_current_admin(request: Request, credentials: HTTPAuthorizationCred
             path = request.url.path
             allowed = request.method == "GET" and (
                 path in ("/api/auth/me", "/api/admin/events") or
-                re.fullmatch(r"/api/admin/events/[^/]+/(dashboard|preview|registrations|registrations/export|registrations/export/pdf|registrations/accommodation-report)", path)
+                re.fullmatch(r"/api/admin/events/[^/]+/(dashboard|preview|registrations|registrations/export|registrations/export/pdf|registrations/accommodation-report|delegates/[^/]+)", path)
             )
             if not allowed:
                 raise HTTPException(403, "Conference staff access is limited to assigned event operations")
@@ -1644,8 +1645,12 @@ REGISTRATION_FIELD_TYPES = ("text", "textarea", "select", "checkbox", "date", "n
 def validate_registration_master(master):
     if master is None:
         return
-    if not isinstance(master,dict) or set(master)-{"categories","fields","member_plans"}:
+    if not isinstance(master,dict) or set(master)-{"categories","fields","member_plans","delegate_prefix","delegate_digits"}:
         raise HTTPException(400,"Invalid registration master")
+    prefix=master.get("delegate_prefix","")
+    digits=master.get("delegate_digits",5)
+    if not isinstance(prefix,str) or (prefix and not re.fullmatch(r"[A-Z0-9][A-Z0-9-]{0,19}",prefix)) or type(digits) is not int or not 3<=digits<=8:
+        raise HTTPException(400,"Invalid delegate ID prefix or serial length")
     categories=master.get("categories",{})
     if not isinstance(categories,dict) or len(categories)>50 or any(k not in REGISTRATION_CATEGORY_KEYS and not re.fullmatch(r"custom_[a-z0-9_]{1,32}",k) for k in categories):
         raise HTTPException(400,"Invalid registration categories")
@@ -3012,7 +3017,7 @@ async def confirm_event_verification(event_id:str,data:dict):
             raise HTTPException(400,"Membership unavailable")
         token=await issue_event_access(event_id,"member",member["id"])
         return {"member":member,"token":token}
-    registration=await db.event_registrations.find_one({"id":record["entity_id"],"event_id":event_id},{"_id":0,"id":1,"name":1,"email":1,"phone":1,"registration_category":1,"registration_category_label":1,"registration_fee":1,"total_amount":1,"currency":1,"payment_status":1})
+    registration=await db.event_registrations.find_one({"id":record["entity_id"],"event_id":event_id},{"_id":0,"id":1,"name":1,"email":1,"phone":1,"registration_category":1,"registration_category_label":1,"delegate_id":1,"registration_fee":1,"total_amount":1,"currency":1,"payment_status":1})
     if not registration:
         raise HTTPException(404,"Registration unavailable")
     token=await issue_event_access(event_id,"payment",registration["id"])
@@ -3115,6 +3120,7 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
         payment_mode=data.get("payment_mode", "offline"),
     )
     await db.event_registrations.create_index("public_registration_key",unique=True,partialFilterExpression={"public_registration_key":{"$type":"string"}},name="unique_public_event_registration")
+    reg.delegate_id=await allocate_delegate_id(event)
     document=reg.model_dump()
     document["public_registration_key"]=event_token_hash(event_id+"\n"+email)
     try:
@@ -3156,6 +3162,44 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
     return {"message": "Registration successful", "registration": result,"event_access_token":payment_token}
 
 
+async def allocate_delegate_id(event):
+    # Scoped sequence; never reset a counter when prefix or padding changes.
+    master=event.get("registration_master") or {}
+    prefix=master.get("delegate_prefix") or "EVT-"+event["id"].replace("-","")[:8].upper()
+    digits=master.get("delegate_digits",5)
+    await db.event_registrations.create_index([("event_id",1),("delegate_id",1)],unique=True,partialFilterExpression={"delegate_id":{"$type":"string","$gt":""}},name="unique_event_delegate_id")
+    counter=await db.event_delegate_counters.find_one_and_update({"_id":event["id"]},{"$inc":{"sequence":1}},upsert=True,return_document=ReturnDocument.AFTER)
+    return prefix+"-"+str(counter["sequence"]).zfill(digits)
+
+@api_router.get("/admin/events/{event_id}/delegates/{reg_id}")
+async def get_delegate_profile(event_id:str,reg_id:str,admin=Depends(get_current_admin)):
+    event=await require_event_access(admin,event_id,"registrations")
+    reg=await db.event_registrations.find_one({"event_id":event_id,"id":reg_id},{"_id":0,"public_registration_key":0})
+    if not reg:
+        raise HTTPException(404,"Delegate not found")
+    payment_fields={"_id":0,"id":1,"amount":1,"currency":1,"status":1,"payment_method":1,"created_at":1,"utr_number":1,"razorpay_payment_id":1}
+    payments=await db.payments.find({"event_registration_id":reg_id},payment_fields).sort("created_at",-1).limit(200).to_list(200)
+    certificates=await db.certificate_records.find({"event_id":event_id,"registration_id":reg_id},{"_id":0,"cert_id":1,"type":1,"issued_date":1}).sort("issued_date",-1).limit(100).to_list(100)
+    communications=await db.event_delegate_activity.find({"event_id":event_id,"registration_id":reg_id},{"_id":0,"action":1,"channel":1,"status":1,"actor":1,"created_at":1}).sort("created_at",-1).limit(100).to_list(100)
+    plan=await db.membership_plans.find_one({"key":reg.get("member_category")},{"_id":0,"label":1}) if reg.get("member_category") else None
+    return {"event":{"id":event_id,"title":event.get("title"),"date":event.get("date"),"venue":event.get("venue")},"registration":reg,"payments":payments,"certificates":certificates,"communications":communications,"member_plan_label":(plan or {}).get("label") or reg.get("member_category",""),"can_assign_id":admin.get("role")!="conference_staff"}
+
+@api_router.post("/admin/events/{event_id}/delegates/{reg_id}/assign-id")
+async def assign_legacy_delegate_id(event_id:str,reg_id:str,admin=Depends(get_current_admin)):
+    event=await require_event_access(admin,event_id,"registrations")
+    reg=await db.event_registrations.find_one({"event_id":event_id,"id":reg_id},{"_id":0,"delegate_id":1})
+    if not reg:
+        raise HTTPException(404,"Delegate not found")
+    if reg.get("delegate_id"):
+        return {"delegate_id":reg["delegate_id"]}
+    new_id=await allocate_delegate_id(event)
+    updated=await db.event_registrations.find_one_and_update({"event_id":event_id,"id":reg_id,"$or":[{"delegate_id":None},{"delegate_id":""}]},{"$set":{"delegate_id":new_id}},return_document=ReturnDocument.AFTER,projection={"_id":0,"delegate_id":1})
+    if not updated:
+        updated=await db.event_registrations.find_one({"event_id":event_id,"id":reg_id},{"_id":0,"delegate_id":1})
+    if not updated:
+        raise HTTPException(404,"Delegate not found")
+    return updated
+
 @api_router.get("/admin/events/{event_id}/registrations")
 async def admin_get_event_registrations(event_id: str, admin=Depends(get_current_admin)):
     await require_event_access(admin,event_id,"registrations")
@@ -3185,7 +3229,7 @@ async def admin_export_event_registrations(event_id: str, admin=Depends(get_curr
         "Wants Membership", "Membership Type", "Membership Fee",
         "Reg Fee", "Accom Fee", "Total Amount",
         "Payment Status", "Payment Mode",
-        "Assigned Room", "Assigned Location", "Notified", "Registered On"
+        "Assigned Room", "Assigned Location", "Notified", "Registered On", "Delegate ID", "Currency"
     ]
     header_fill = openpyxl.styles.PatternFill(start_color="0C3C60", end_color="0C3C60", fill_type="solid")
     header_font = openpyxl.styles.Font(bold=True, color="FFFFFF", size=11)
@@ -3237,6 +3281,8 @@ async def admin_export_event_registrations(event_id: str, admin=Depends(get_curr
         ws.cell(row=row, column=38, value=r.get("assigned_location", ""))
         ws.cell(row=row, column=39, value="Yes" if r.get("accommodation_notified") else "No")
         ws.cell(row=row, column=40, value=r.get("created_at", ""))
+        ws.cell(row=row, column=41, value=r.get("delegate_id") or "")
+        ws.cell(row=row, column=42, value=r.get("currency") or ("USD" if r.get("registration_category")=="international" else "INR"))
 
     for col in ws.columns:
         max_len = max(len(str(cell.value or "")) for cell in col)
@@ -3363,6 +3409,8 @@ async def admin_manual_registration(event_id: str, data: dict, admin=Depends(get
         payment_status=data.get("payment_status", "pending"),
         payment_mode=data.get("payment_mode", "manual"),
     )
+    reg.delegate_id=await allocate_delegate_id(event)
+    reg.currency="USD" if reg.registration_category=="international" else "INR"
     await db.event_registrations.insert_one(reg.model_dump())
     result = reg.model_dump()
     result.pop("_id", None)
@@ -3491,7 +3539,7 @@ async def admin_send_accommodation_details(reg_id: str, data: dict, admin=Depend
     reg = await db.event_registrations.find_one({"id": reg_id}, {"_id": 0})
     if not reg:
         raise HTTPException(status_code=404, detail="Registration not found")
-    event = await db.events.find_one({"id": reg["event_id"]}, {"_id": 0})
+    event = await require_event_access(admin,reg["event_id"],"registrations")
     channel = data.get("channel", "email")
 
     if channel == "email":
@@ -3534,6 +3582,7 @@ async def admin_send_accommodation_details(reg_id: str, data: dict, admin=Depend
                 server.send_message(msg)
                 server.quit()
                 await db.event_registrations.update_one({"id": reg_id}, {"$set": {"accommodation_notified": True}})
+                await db.event_delegate_activity.insert_one({"event_id":reg["event_id"],"registration_id":reg_id,"action":"Accommodation details","channel":"email","status":"sent","actor":admin.get("username"),"created_at":now_iso()})
                 return {"message": f"Email sent to {reg.get('email', '')}"}
             except Exception as e:
                 raise HTTPException(status_code=500, detail=f"Email failed: {str(e)}")
@@ -3553,6 +3602,7 @@ async def admin_send_accommodation_details(reg_id: str, data: dict, admin=Depend
         if not phone.startswith("91"):
             phone = "91" + phone
         wa_url = f"https://wa.me/{phone}?text={text}"
+        await db.event_delegate_activity.insert_one({"event_id":reg["event_id"],"registration_id":reg_id,"action":"Accommodation details","channel":"whatsapp","status":"link_generated","actor":admin.get("username"),"created_at":now_iso()})
         return {"message": "WhatsApp link generated", "whatsapp_url": wa_url}
 
     return {"message": "Invalid channel"}
