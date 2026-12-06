@@ -249,6 +249,7 @@ class Event(BaseModel):
 
 class EventCreate(BaseModel):
     title: str
+    lifecycle_reason: Optional[str] = None
     conference_config: Optional[dict] = None
     date: str
     end_date: Optional[str] = ""
@@ -1547,6 +1548,7 @@ def public_event_payload(event):
     event["registration_enabled"] = event_registration_open(event)
     config = dict(event.get("conference_config") or {})
     config.pop("assigned_admin_ids", None)
+    config.pop("staff_permissions", None)
     event.pop("lifecycle_history", None)
     event["conference_config"] = config
     return event
@@ -1564,11 +1566,11 @@ def validate_conference_config(data):
     allowed = {"short_name", "event_type", "mode", "level", "theme", "slug", "registration_start",
         "registration_end", "abstract_start", "abstract_end", "organizer", "collaborators",
         "seo_title", "seo_description", "seo_keywords", "og_image", "og_title", "og_description",
-        "modules", "venues", "assigned_admin_ids", "event_logo", "mobile_banner", "accent_color", "institutions"}
+        "modules", "venues", "assigned_admin_ids", "event_logo", "mobile_banner", "accent_color", "institutions", "staff_permissions"}
     if set(c) - allowed:
         raise HTTPException(400, "Unknown conference configuration fields")
     for key, value in c.items():
-        if key not in ("modules", "venues", "assigned_admin_ids", "institutions") and (not isinstance(value, str) or len(value) > 2000):
+        if key not in ("modules", "venues", "assigned_admin_ids", "institutions", "staff_permissions") and (not isinstance(value, str) or len(value) > 2000):
             raise HTTPException(400, f"Invalid {key}")
     for key in ("registration_start", "registration_end", "abstract_start", "abstract_end"):
         if c.get(key):
@@ -1590,6 +1592,9 @@ def validate_conference_config(data):
         value = c.get(key, [])
         if not isinstance(value, list) or len(value) > 100 or any(not isinstance(v, str) or len(v)>500 for v in value):
             raise HTTPException(400, f"Invalid {key}")
+    staff_permissions = c.get("staff_permissions", {})
+    if not isinstance(staff_permissions,dict) or any(not isinstance(k,str) or not isinstance(v,list) or any(p not in ("view","preview","registrations","export") for p in v) for k,v in staff_permissions.items()):
+        raise HTTPException(400,"Invalid staff permissions")
     institutions = c.get("institutions", [])
     if not isinstance(institutions, list) or len(institutions)>30:
         raise HTTPException(400, "Invalid institution list")
@@ -2438,8 +2443,12 @@ async def require_event_access(admin, event_id, permission="view"):
     if not event:
         raise HTTPException(404, "Event not found")
     if admin.get("role") == "conference_staff":
-        if admin["id"] not in (event.get("conference_config") or {}).get("assigned_admin_ids", []):
+        config = event.get("conference_config") or {}
+        if admin["id"] not in config.get("assigned_admin_ids", []):
             raise HTTPException(403, "Event is not assigned to you")
+        allowed = config.get("staff_permissions", {}).get(admin["id"], ["view","preview","registrations","export"])
+        if permission not in allowed:
+            raise HTTPException(403,"This event permission is not assigned to you")
     return event
 
 async def ensure_event_slug_index():
@@ -2459,7 +2468,9 @@ async def conference_dashboard(event_id: str, admin=Depends(get_current_admin)):
     paid = await db.event_registrations.count_documents({**query, "payment_status": "paid"})
     categories = await db.event_registrations.aggregate([{"$match": query},{"$group":{"_id":"$registration_category","count":{"$sum":1}}}]).to_list(None)
     currencies = await db.event_registrations.aggregate([{"$match":query},{"$lookup":{"from":"payments","localField":"id","foreignField":"event_registration_id","as":"payments"}},{"$unwind":"$payments"},{"$match":{"payments.status":"paid"}},{"$group":{"_id":"$payments.currency","amount":{"$sum":"$payments.amount"}}}]).to_list(None)
-    return {"event":public_event_payload(event),"registration_count":registrations,"paid_count":paid,
+    trend = await db.event_registrations.aggregate([{"$match":{**query,"created_at":{"$type":"string"}}},{"$group":{"_id":{"$substrBytes":["$created_at",0,10]},"count":{"$sum":1}}},{"$sort":{"_id":-1}},{"$limit":90}]).to_list(90)
+    permissions = (event.get("conference_config") or {}).get("staff_permissions",{}).get(admin["id"],["view","preview","registrations","export"]) if admin.get("role")=="conference_staff" else ["view","preview","registrations","export"]
+    return {"trend":list(reversed(trend)),"permissions":permissions,"event":public_event_payload(event),"registration_count":registrations,"paid_count":paid,
         "not_paid_count":registrations-paid,"categories":categories,"payment_totals":currencies,
         "accommodation_count":await db.event_registrations.count_documents({**query,"accommodation_choice":{"$exists":True,"$nin":["","none",None]}}),
         "sponsor_count":await db.sponsors.count_documents(query),
@@ -2468,7 +2479,7 @@ async def conference_dashboard(event_id: str, admin=Depends(get_current_admin)):
 
 @api_router.get("/admin/events/{event_id}/preview")
 async def conference_preview(event_id: str, admin=Depends(get_current_admin)):
-    event = await require_event_access(admin, event_id)
+    event = await require_event_access(admin,event_id,"preview")
     details = await db.event_details.find_one({"event_id":event_id},{"_id":0})
     return {"event":{**public_event_payload(event),"registration_enabled":False},"details":details or {}}
 
@@ -2478,7 +2489,7 @@ async def conference_staff_list(event_id: str, admin=Depends(get_current_admin))
         raise HTTPException(403, "Super administrator required")
     event = await require_event_access(admin,event_id)
     staff = await db.admins.find({"role":"conference_staff"},{"_id":0,"id":1,"username":1,"email":1}).to_list(500)
-    return {"staff":staff,"assigned":(event.get("conference_config") or {}).get("assigned_admin_ids",[])}
+    return {"staff":staff,"assigned":(event.get("conference_config") or {}).get("assigned_admin_ids",[]),"permissions":(event.get("conference_config") or {}).get("staff_permissions",{})}
 
 @api_router.put("/admin/events/{event_id}/staff")
 async def conference_assign_staff(event_id: str, data: dict, admin=Depends(get_current_admin)):
@@ -2493,7 +2504,11 @@ async def conference_assign_staff(event_id: str, data: dict, admin=Depends(get_c
         raise HTTPException(400,"Only conference staff accounts can be assigned")
     if event.get("conference_config") is None:
         await db.events.update_one({"id":event_id,"conference_config":None},{"$set":{"conference_config":{}}})
-    await db.events.update_one({"id":event_id},{"$set":{"conference_config.assigned_admin_ids":ids}})
+    permissions = data.get("permissions",{})
+    if not isinstance(permissions,dict) or any(k not in ids or not isinstance(v,list) or any(p not in ("view","preview","registrations","export") for p in v) for k,v in permissions.items()):
+        raise HTTPException(400,"Invalid staff permissions")
+    permissions = {k:list(set(v+["view"])) for k,v in permissions.items()}
+    await db.events.update_one({"id":event_id},{"$set":{"conference_config.assigned_admin_ids":ids,"conference_config.staff_permissions":permissions}})
     return {"message":"Staff assignments saved"}
 
 @api_router.post("/admin/events/{event_id}/duplicate")
@@ -2539,8 +2554,10 @@ async def admin_get_events(admin=Depends(get_current_admin)):
 async def admin_create_event(data: EventCreate, background_tasks: BackgroundTasks, admin=Depends(get_current_admin)):
     check_permission(admin, "events")
     payload = data.model_dump()
+    payload.pop("lifecycle_reason",None)
     if payload.get("conference_config"):
         payload["conference_config"].pop("assigned_admin_ids",None)
+        payload["conference_config"].pop("staff_permissions",None)
     await validate_event_config_write(payload)
     event = Event(**payload)
     try:
@@ -2576,6 +2593,7 @@ async def close_event(event_id: str, background_tasks: BackgroundTasks, admin=De
 async def admin_update_event(event_id: str, data: EventCreate, admin=Depends(get_current_admin)):
     check_permission(admin, "events")
     payload = data.model_dump()
+    reason = (payload.pop("lifecycle_reason",None) or "").strip()[:500]
     if "conference_config" not in data.model_fields_set:
         payload.pop("conference_config", None)
     await validate_event_config_write(payload, event_id)
@@ -2583,10 +2601,13 @@ async def admin_update_event(event_id: str, data: EventCreate, admin=Depends(get
     if "conference_config" in payload:
         config = dict(payload["conference_config"] or {})
         config["assigned_admin_ids"] = (previous.get("conference_config") or {}).get("assigned_admin_ids",[])
+        config["staff_permissions"] = (previous.get("conference_config") or {}).get("staff_permissions",{})
         payload["conference_config"] = config
     update = {"$set":payload}
+    if previous.get("status") != payload.get("status") and payload.get("status") in ("cancelled","postponed") and not reason:
+        raise HTTPException(400,"Enter a reason for cancellation or postponement")
     if previous.get("status") != payload.get("status") or previous.get("is_visible",True) != payload.get("is_visible",True):
-        update["$push"]={"lifecycle_history":{"from":previous.get("status"),"to":payload.get("status"),"visible":payload.get("is_visible"),"by":admin.get("username"),"at":now_iso()}}
+        update["$push"]={"lifecycle_history":{"from":previous.get("status"),"to":payload.get("status"),"visible":payload.get("is_visible"),"reason":reason,"by":admin.get("username"),"at":now_iso()}}
     try:
         result = await db.events.update_one({"id": event_id}, update)
     except DuplicateKeyError:
@@ -2759,14 +2780,14 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
 
 @api_router.get("/admin/events/{event_id}/registrations")
 async def admin_get_event_registrations(event_id: str, admin=Depends(get_current_admin)):
-    await require_event_access(admin,event_id)
+    await require_event_access(admin,event_id,"registrations")
     regs = await db.event_registrations.find({"event_id": event_id}, {"_id": 0}).sort("created_at", -1).to_list(5000)
     return regs
 
 
 @api_router.get("/admin/events/{event_id}/registrations/export")
 async def admin_export_event_registrations(event_id: str, admin=Depends(get_current_admin)):
-    await require_event_access(admin,event_id)
+    await require_event_access(admin,event_id,"export")
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
@@ -2972,7 +2993,7 @@ async def admin_manual_registration(event_id: str, data: dict, admin=Depends(get
 
 @api_router.get("/admin/events/{event_id}/registrations/export/pdf")
 async def admin_export_registrations_pdf(event_id: str, admin=Depends(get_current_admin)):
-    await require_event_access(admin,event_id)
+    await require_event_access(admin,event_id,"export")
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
@@ -3040,7 +3061,7 @@ async def admin_export_registrations_pdf(event_id: str, admin=Depends(get_curren
 
 @api_router.get("/admin/events/{event_id}/registrations/accommodation-report")
 async def admin_export_accommodation_report(event_id: str, admin=Depends(get_current_admin)):
-    await require_event_access(admin,event_id)
+    await require_event_access(admin,event_id,"export")
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
