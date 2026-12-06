@@ -226,6 +226,7 @@ class Event(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     title: str
     conference_config: Optional[dict] = None
+    registration_master: Optional[dict] = None
     date: str
     end_date: Optional[str] = ""
     venue: str
@@ -251,6 +252,7 @@ class EventCreate(BaseModel):
     title: str
     lifecycle_reason: Optional[str] = None
     conference_config: Optional[dict] = None
+    registration_master: Optional[dict] = None
     date: str
     end_date: Optional[str] = ""
     venue: str
@@ -274,6 +276,7 @@ class EventCreate(BaseModel):
 class EventRegistration(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     event_id: str
+    custom_responses: List[dict] = Field(default_factory=list)
     is_member: bool = False
     member_id: Optional[str] = ""
     member_category: Optional[str] = ""
@@ -1606,7 +1609,78 @@ def validate_conference_config(data):
     if c.get("mode") and c["mode"] not in ("physical", "virtual", "hybrid"):
         raise HTTPException(400, "Invalid event mode")
 
+REGISTRATION_CATEGORY_KEYS = ("member", "non_member", "student", "international")
+REGISTRATION_FIELD_TYPES = ("text", "textarea", "select", "checkbox", "date", "number")
+
+def validate_registration_master(master):
+    if master is None:
+        return
+    if not isinstance(master,dict) or set(master)-{"categories","fields"}:
+        raise HTTPException(400,"Invalid registration master")
+    categories=master.get("categories",{})
+    if not isinstance(categories,dict) or set(categories)-set(REGISTRATION_CATEGORY_KEYS):
+        raise HTTPException(400,"Invalid registration categories")
+    for key,category in categories.items():
+        if not isinstance(category,dict) or set(category)-{"label","enabled"} or not isinstance(category.get("label",""),str) or len(category.get("label",""))>120 or type(category.get("enabled",True)) is not bool:
+            raise HTTPException(400,"Invalid category settings")
+    fields=master.get("fields",[])
+    if not isinstance(fields,list) or len(fields)>30:
+        raise HTTPException(400,"Maximum 30 custom fields")
+    keys=set()
+    for field in fields:
+        if not isinstance(field,dict) or set(field)-{"key","label","type","required","options"}:
+            raise HTTPException(400,"Invalid custom field")
+        key=field.get("key","")
+        label=field.get("label","")
+        kind=field.get("type","")
+        if not isinstance(key,str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,39}",key) or key in keys or not isinstance(label,str) or not label.strip() or len(label)>120 or kind not in REGISTRATION_FIELD_TYPES or type(field.get("required",False)) is not bool:
+            raise HTTPException(400,"Each custom field needs a unique key, label and valid type")
+        keys.add(key)
+        options=field.get("options",[])
+        if not isinstance(options,list) or len(options)>30 or any(not isinstance(x,str) or not x.strip() or len(x)>120 for x in options) or len(set(options))!=len(options) or (kind=="select" and not options):
+            raise HTTPException(400,"Invalid dropdown options")
+
+def registration_custom_responses(event, data):
+    master=event.get("registration_master") or {}
+    validate_registration_master(master)
+    category=data.get("registration_category","")
+    if master and (category not in REGISTRATION_CATEGORY_KEYS or master.get("categories",{}).get(category,{}).get("enabled") is False):
+        raise HTTPException(400,"Registration category unavailable")
+    answers=data.get("custom_answers",{})
+    if not isinstance(answers,dict):
+        raise HTTPException(400,"Invalid custom answers")
+    responses=[]
+    for field in master.get("fields",[]):
+        value=answers.get(field["key"],False if field["type"]=="checkbox" else "")
+        kind=field["type"]
+        if kind=="checkbox":
+            if type(value) is not bool or (field.get("required") and not value):
+                raise HTTPException(400,"Please confirm "+field["label"])
+        else:
+            if not isinstance(value,str) or len(value)>2000:
+                raise HTTPException(400,"Invalid answer for "+field["label"])
+            value=value.strip()
+            if field.get("required") and not value:
+                raise HTTPException(400,"Required: "+field["label"])
+            if value and kind=="select" and value not in field.get("options",[]):
+                raise HTTPException(400,"Invalid selection for "+field["label"])
+            if value and kind=="date":
+                try:
+                    datetime.strptime(value,"%Y-%m-%d")
+                except ValueError:
+                    raise HTTPException(400,"Invalid date for "+field["label"])
+            if value and kind=="number":
+                import math
+                try:
+                    if not math.isfinite(float(value)):
+                        raise ValueError()
+                except ValueError:
+                    raise HTTPException(400,"Invalid number for "+field["label"])
+        responses.append({"key":field["key"],"label":field["label"],"value":value})
+    return responses
+
 async def validate_event_config_write(data, event_id=None):
+    validate_registration_master(data.get("registration_master"))
     validate_conference_config(data)
     c = data.get("conference_config") or {}
     slug = c.get("slug")
@@ -2659,6 +2733,8 @@ async def admin_update_event(event_id: str, data: EventCreate, admin=Depends(get
     reason = (payload.pop("lifecycle_reason",None) or "").strip()[:500]
     if "conference_config" not in data.model_fields_set:
         payload.pop("conference_config", None)
+    if "registration_master" not in data.model_fields_set:
+        payload.pop("registration_master",None)
     await validate_event_config_write(payload, event_id)
     previous = await require_event_access(admin,event_id)
     if "conference_config" in payload:
@@ -2721,6 +2797,7 @@ async def get_event_registration_info(event_id: str):
         "description": event.get("description", ""),
         "image_url": event.get("image_url", ""),
         "fee_tiers": event.get("fee_tiers", []),
+        "registration_master": event.get("registration_master") or {},
         "accommodation": event.get("accommodation", {}),
         "allow_membership_registration": event.get("allow_membership_registration", False),
         "membership_plans": plans,
@@ -2752,8 +2829,11 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
     if not event_registration_open(event):
         raise HTTPException(status_code=400, detail="Registration not enabled")
 
-    # Duplicate check: if same email already registered for this event, return existing registration
-    email = data.get("email", "").strip().lower()
+    responses = registration_custom_responses(event,data)
+    email = str(data.get("email") or "").strip().lower()
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email) or not str(data.get("name") or "").strip() or not str(data.get("phone") or "").strip():
+        raise HTTPException(400,"Name, valid email and phone are required")
+    # Never disclose another registration to an unauthenticated caller.
     if email:
         import re as _re
         safe_email = _re.escape(email)
@@ -2762,16 +2842,17 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
             {"_id": 0}
         )
         if existing_reg:
-            return {"message": "Registration already exists", "registration": existing_reg, "duplicate": True}
+            raise HTTPException(409,"A registration already exists for this email. Contact the event registration desk for payment recovery.")
 
     reg = EventRegistration(
         event_id=event_id,
+        custom_responses=responses,
         is_member=data.get("is_member", False),
         member_id=data.get("member_id", ""),
         member_category=data.get("member_category", ""),
         registration_category=data.get("registration_category", ""),
         name=data.get("name", ""),
-        email=data.get("email", ""),
+        email=email,
         phone=data.get("phone", ""),
         qualification=data.get("qualification", ""),
         organization=data.get("organization", ""),
