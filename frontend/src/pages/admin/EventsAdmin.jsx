@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { Plus, Edit3, Trash2, Save, X, Calendar, MapPin, Eye, EyeOff, ChevronDown, ChevronUp, Hotel, Users, Upload, Image, FileText, ExternalLink, ClipboardList } from 'lucide-react';
 import ReactQuill from 'react-quill-new';
 import ConferenceConfig from '../../components/admin/ConferenceConfig';
+import RegistrationMaster from '../../components/admin/RegistrationMaster';
 import { useAuth } from '../../contexts/AuthContext';
 import 'react-quill-new/dist/quill.snow.css';
 
@@ -37,7 +38,7 @@ export default function EventsAdmin() {
 
   const initForm = {
     title: '', date: '', end_date: '', venue: '', venue_map_link: '', description: '', registration_fee: 0,
-    conference_config: {}, is_visible: false, lifecycle_reason: '',
+    conference_config: {}, registration_master: null, is_visible: false, lifecycle_reason: '',
     brochure_url: '', status: 'upcoming', image_url: '',
     registration_enabled: false, allow_membership_registration: false,
     fee_tiers: [], accommodation: { ...emptyAccom },
@@ -71,6 +72,7 @@ export default function EventsAdmin() {
       description: e.description || '', registration_fee: e.registration_fee || 0,
       brochure_url: e.brochure_url || '',
       lifecycle_reason: '', status: e.status, image_url: e.image_url || '', is_visible: e.is_visible !== false, conference_config: e.conference_config || {},
+      registration_master: e.registration_master || null,
       registration_enabled: e.registration_enabled || false,
       allow_membership_registration: e.allow_membership_registration || false,
       fee_tiers: e.fee_tiers || [],
@@ -181,6 +183,7 @@ export default function EventsAdmin() {
   const sections = [
     { id: 'basic', label: 'Basic Info' },
     { id: 'conference', label: 'Conference360 Settings' },
+    { id: 'registration-master', label: 'Registration Master' },
     { id: 'fees', label: 'Fee Tiers' },
     { id: 'accommodation', label: 'Accommodation' },
     { id: 'hotels', label: 'Premium Hotels' },
@@ -261,7 +264,7 @@ export default function EventsAdmin() {
             {/* Section Tabs */}
             {(
               <div className="conference-tabs" style={{ display: 'flex', flexWrap: 'wrap', gap: '2px', padding: '8px 24px 0', borderBottom: '1px solid #e2e8f0' }}>
-                {sections.filter(s=>form.registration_enabled || ['basic','conference'].includes(s.id)).map(s => (
+                {sections.filter(s=>form.registration_enabled || ['basic','conference','registration-master'].includes(s.id)).map(s => (
                   <button key={s.id} onClick={() => setActiveSection(s.id)} style={{
                     padding: '8px 16px', fontFamily: 'Poppins', fontSize: '13px', fontWeight: activeSection === s.id ? 600 : 400,
                     color: activeSection === s.id ? '#0c3c60' : '#94a3b8', background: 'none', border: 'none',
@@ -275,6 +278,7 @@ export default function EventsAdmin() {
             <div className="conference-modal-body" style={{ padding: '20px 24px', overflowY: 'auto', flex: 1 }}>
               {/* ===== BASIC INFO ===== */}
               {activeSection === 'conference' && <ConferenceConfig form={form} setForm={setForm}/>}
+              {activeSection === 'registration-master' && <RegistrationMaster form={form} setForm={setForm}/>}
               {activeSection === 'basic' && (
                 <>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
