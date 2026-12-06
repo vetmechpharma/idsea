@@ -238,8 +238,8 @@ export default function HomePage() {
             <h2 className="section-title">{pc?.membership_title || 'Membership Types'}</h2>
             <p className="section-subtitle">{pc?.membership_subtitle || "Join IDSEA and be part of India's premier dairy science community"}</p>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '20px' }}>
-            {plans.length===0 && <p style={{color:'#64748b',textAlign:'center'}}>{planLoadState==='loading'?'Loading membership plans…':planLoadState==='error'?'Membership plans are temporarily unavailable. Please try again.':'No membership plans are currently available.'}</p>}
+          <div className="idsea-membership-cards idsea-membership-cards--home">
+            {plans.length===0 && <p className="idsea-membership-empty" style={{color:'#64748b',textAlign:'center'}}>{planLoadState==='loading'?'Loading membership plans…':planLoadState==='error'?'Membership plans are temporarily unavailable. Please try again.':'No membership plans are currently available.'}</p>}
             {plans.map((plan, idx) => {
               const color = PLAN_COLORS[idx % PLAN_COLORS.length];
               const bg = PLAN_BGS[idx % PLAN_BGS.length];
@@ -249,8 +249,8 @@ export default function HomePage() {
               const validityLabel = vm > 0 ? (vm >= 12 ? `${Math.round(vm / 12)} Year${vm >= 24 ? 's' : ''} Membership` : `${vm} Month${vm > 1 ? 's' : ''} Membership`) : 'Lifetime Membership';
               const isLifetime = vm === 0;
               return (
-                <div key={plan.key || plan.label} style={{
-                  background: 'white', borderRadius: '16px', padding: '28px',
+                <div key={plan.key || plan.label} className="idsea-membership-card" style={{
+                  background: 'white', borderRadius: '16px', padding: '18px',
                   boxShadow: '0 4px 12px rgba(0,0,0,0.06)',
                   border: '1px solid #e5e7eb',
                   position: 'relative', transition: 'transform 0.2s ease, box-shadow 0.2s ease'
@@ -262,7 +262,7 @@ export default function HomePage() {
                     <FlaskConical size={22} style={{ color }} />
                   </div>
                   <h3 style={{ fontFamily: 'Poppins, sans-serif', fontSize: '17px', fontWeight: 700, color: '#111827', marginBottom: '8px' }}>{plan.label || plan.name}</h3>
-                  <div style={{ fontSize: '2rem', fontWeight: 800, color, fontFamily: 'Poppins, sans-serif', marginBottom: '8px' }}>{feeStr}</div>
+                  <div style={{ fontSize: 'clamp(22px, 2vw, 30px)', fontWeight: 800, color, fontFamily: 'Poppins, sans-serif', marginBottom: '8px' }}>{feeStr}</div>
                   <p style={{ fontSize: '13px', color: '#6b7280', lineHeight: 1.6, marginBottom: '20px', fontFamily: 'Inter, sans-serif' }}>{plan.description}</p>
                   {features.length > 0 && (
                     <ul style={{ listStyle: 'none', padding: 0, margin: '0 0 16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -274,8 +274,8 @@ export default function HomePage() {
                     </ul>
                   )}
                   {/* Validity Badge */}
-                  <div style={{
-                    textAlign: 'center', padding: '8px 14px', borderRadius: '8px', marginBottom: '14px',
+                  <div className="idsea-membership-validity" style={{
+                    textAlign: 'center', padding: '8px 6px', borderRadius: '8px', marginBottom: '14px',
                     background: isLifetime ? '#f0fdf4' : '#fffbeb',
                     border: isLifetime ? '1px solid #bbf7d0' : '1px solid #fde68a',
                   }}>
@@ -390,15 +390,15 @@ export default function HomePage() {
             </div>
 
             {/* Category Cards */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '16px', maxWidth: '1000px', margin: '0 auto' }}>
+            <div className="idsea-membership-cards idsea-membership-cards--stats" style={{ maxWidth: '1100px', margin: '0 auto' }}>
               {[...new Set([...plans.map(p=>p.key), ...Object.keys(memberStats.categories||{})])].map((key,idx) => {
                 const colors=['#2563eb','#059669','#7c3aed','#dc2626','#ec4899','#0f766e'];
                 const cat={key,label:plans.find(p=>p.key===key)?.label||memberStats.category_labels?.[key]||key.replace(/_/g,' '),icon:Users,color:colors[idx%colors.length],bg:PLAN_BGS[idx%PLAN_BGS.length],border:'#e2e8f0'};
                 const count=memberStats.categories?.[key]||0;
                 const Icon = cat.icon;
                 return (
-                  <div key={cat.key} data-testid={`stat-${cat.key}`} style={{
-                    background: 'white', borderRadius: '16px', padding: '28px 20px',
+                  <div key={cat.key} data-testid={`stat-${cat.key}`} className="idsea-membership-card" style={{
+                    background: 'white', borderRadius: '16px', padding: '24px 12px',
                     boxShadow: '0 4px 16px rgba(0,0,0,0.06)', border: `1px solid ${cat.border}`,
                     transition: 'transform 0.3s ease, box-shadow 0.3s ease',
                     cursor: 'default',
@@ -416,8 +416,10 @@ export default function HomePage() {
                       {cat.label}
                     </div>
                     {/* Mini progress bar */}
-                    <div style={{ marginTop: '14px', height: '4px', borderRadius: '2px', background: cat.bg, overflow: 'hidden' }}>
-                      <div style={{ height: '100%', borderRadius: '2px', background: cat.color, width: `${memberStats.total > 0 ? Math.max((count / memberStats.total) * 100, 5) : 0}%`, transition: 'width 2s ease' }} />
+                    <div className="idsea-membership-progress" style={{ paddingTop: '14px' }}>
+                    <div style={{ height: '4px', borderRadius: '2px', background: cat.bg, overflow: 'hidden' }}>
+                      <div style={{ height: '100%', borderRadius: '2px', background: cat.color, width: `${memberStats.total > 0 ? Math.min(100, Math.max(0, (count / memberStats.total) * 100)) : 0}%`, transition: 'width 2s ease' }} />
+                    </div>
                     </div>
                   </div>
                 );
