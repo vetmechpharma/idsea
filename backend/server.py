@@ -474,6 +474,7 @@ class PaymentOrder(BaseModel):
     membership_type: Optional[str] = ""
     event_registration_id: Optional[str] = ""
     purpose: str = "membership"
+    event_access_token: Optional[str] = ""
 
 
 class PaymentVerify(BaseModel):
@@ -2922,18 +2923,104 @@ async def get_event_registration_info(event_id: str):
     }
 
 
-@api_router.get("/public/members/lookup")
-async def lookup_member_by_phone(phone: str):
-    if not phone or len(phone) < 5:
-        raise HTTPException(status_code=400, detail="Invalid phone number")
-    member = await db.members.find_one(
-        {"phone": {"$regex": phone.strip().replace("+", "\\+"), "$options": "i"}, "status": "approved"},
-        {"_id": 0, "name": 1, "email": 1, "phone": 1, "membership_type": 1, "membership_id": 1, "organization": 1, "qualification": 1, "state": 1, "id": 1}
-    )
-    if not member:
-        return {"found": False}
-    return {"found": True, "member": member}
+# Event verification tokens are opaque and stored only as hashes.
+def event_token_hash(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
+async def issue_event_access(event_id,purpose,entity_id):
+    import secrets
+    from datetime import timedelta
+    token=secrets.token_urlsafe(32)
+    await db.event_access_tokens.insert_one({"_id":event_token_hash(token),"event_id":event_id,"purpose":purpose,"entity_id":entity_id,"expires_at":datetime.now(timezone.utc)+timedelta(hours=1)})
+    return token
+
+async def require_event_token(token,event_id,purpose,entity_id):
+    if not isinstance(token,str) or not 30<=len(token)<=100:
+        raise HTTPException(401,"Please verify your email again")
+    access=await db.event_access_tokens.find_one({"_id":event_token_hash(token),"event_id":event_id,"purpose":purpose,"entity_id":entity_id,"expires_at":{"$gt":datetime.now(timezone.utc)}})
+    if not access:
+        raise HTTPException(401,"Verification expired. Please verify your email again")
+
+async def event_verification_indexes():
+    await db.event_verification.create_index("expires_at",expireAfterSeconds=0)
+    await db.event_access_tokens.create_index("expires_at",expireAfterSeconds=0)
+    await db.event_verification_limits.create_index("expires_at",expireAfterSeconds=0)
+
+@api_router.post("/public/events/{event_id}/verification/request")
+async def request_event_verification(event_id:str,data:dict,background_tasks:BackgroundTasks):
+    import secrets
+    from datetime import timedelta
+    purpose=data.get("purpose")
+    email=str(data.get("email") or "").strip().lower()
+    mid=str(data.get("membership_id") or "").strip()
+    if purpose not in ("member","recovery") or len(email)>254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email) or len(mid)>100 or (purpose=="member" and not mid):
+        raise HTTPException(400,"Enter valid verification details")
+    event=await db.events.find_one(event_public_query(event_id),{"_id":0,"id":1,"title":1,"status":1,"registration_enabled":1,"is_visible":1,"conference_config":1,"date":1})
+    if not event or (purpose=="member" and not event_registration_open(event)):
+        raise HTTPException(404,"Event unavailable")
+    event_id=event["id"]
+    await event_verification_indexes()
+    now=datetime.now(timezone.utc)
+    # One atomic fixed-window counter per email and a global per-minute limit.
+    for label,limit,bucket,expiry in (("email:"+email,5,int(now.timestamp())//900,1800),("global",120,int(now.timestamp())//60,120)):
+        key=event_token_hash(label+":"+str(bucket))
+        count=await db.event_verification_limits.find_one_and_update({"_id":key},{"$inc":{"count":1},"$setOnInsert":{"expires_at":now+timedelta(seconds=expiry)}},upsert=True,return_document=ReturnDocument.AFTER)
+        if count["count"]>limit:
+            raise HTTPException(429,"Too many verification requests. Try again later.")
+    email_query={"$regex":"^"+re.escape(email)+"$","$options":"i"}
+    if purpose=="member":
+        entity=await db.members.find_one({"membership_id":mid,"email":email_query,"status":"approved"},{"_id":0,"id":1,"email":1})
+    else:
+        matches=await db.event_registrations.find({"event_id":event_id,"email":email_query},{"_id":0,"id":1,"email":1}).limit(2).to_list(2)
+        entity=matches[0] if len(matches)==1 else None
+    challenge=secrets.token_urlsafe(24)
+    code=str(secrets.randbelow(1000000)).zfill(6)
+    # A random per-challenge secret avoids dependence on the legacy JWT fallback.
+    salt=secrets.token_hex(32)
+    digest=hmac.new(salt.encode(),code.encode(),hashlib.sha256).hexdigest()
+    await db.event_verification.insert_one({"_id":challenge,"event_id":event_id,"purpose":purpose,"entity_id":entity["id"] if entity else None,"salt":salt,"digest":digest,"attempts":0,"expires_at":now+timedelta(minutes=10)})
+    if entity:
+        async def deliver():
+            settings=await db.smtp_settings.find_one({},{"_id":0})
+            # Do not use membership CC or email logs for security codes.
+            await asyncio.to_thread(send_email_smtp,[entity["email"]],"IDSEA event verification code",f"<p>Your IDSEA verification code is <strong>{code}</strong>.</p><p>Valid for 10 minutes. Do not share this code.</p>",settings)
+        background_tasks.add_task(deliver)
+    return {"challenge":challenge,"message":"If the details match an existing record, a verification code will be sent to the registered email."}
+
+@api_router.post("/public/events/{event_id}/verification/confirm")
+async def confirm_event_verification(event_id:str,data:dict):
+    event=await db.events.find_one(event_public_query(event_id),{"_id":0,"id":1})
+    if not event:
+        raise HTTPException(404,"Event unavailable")
+    event_id=event["id"]
+    challenge=str(data.get("challenge") or "")
+    code=str(data.get("code") or "")
+    if not re.fullmatch(r"[0-9]{6}",code) or len(challenge)>100:
+        raise HTTPException(400,"Invalid verification code")
+    now=datetime.now(timezone.utc)
+    query={"_id":challenge,"event_id":event_id,"expires_at":{"$gt":now},"attempts":{"$lt":5},"used":{"$ne":True}}
+    record=await db.event_verification.find_one_and_update(query,{"$inc":{"attempts":1}},return_document=ReturnDocument.AFTER)
+    if not record or not record.get("entity_id") or not hmac.compare_digest(record["digest"],hmac.new(record["salt"].encode(),code.encode(),hashlib.sha256).hexdigest()):
+        raise HTTPException(400,"Invalid or expired verification code")
+    used=await db.event_verification.update_one({"_id":challenge,"used":{"$ne":True},"expires_at":{"$gt":now}},{"$set":{"used":True}})
+    if not used.modified_count:
+        raise HTTPException(400,"Verification code already used")
+    if record["purpose"]=="member":
+        member=await db.members.find_one({"id":record["entity_id"],"status":"approved"},{"_id":0,"id":1,"name":1,"email":1,"phone":1,"membership_id":1,"membership_type":1,"organization":1,"qualification":1,"state":1})
+        if not member:
+            raise HTTPException(400,"Membership unavailable")
+        token=await issue_event_access(event_id,"member",member["id"])
+        return {"member":member,"token":token}
+    registration=await db.event_registrations.find_one({"id":record["entity_id"],"event_id":event_id},{"_id":0,"id":1,"name":1,"email":1,"phone":1,"registration_category":1,"registration_category_label":1,"registration_fee":1,"total_amount":1,"currency":1,"payment_status":1})
+    if not registration:
+        raise HTTPException(404,"Registration unavailable")
+    token=await issue_event_access(event_id,"payment",registration["id"])
+    return {"registration":registration,"token":token}
+
+@api_router.get("/public/members/lookup")
+async def lookup_member_by_phone(phone:str):
+    # Retired unauthenticated personal-data lookup.
+    raise HTTPException(410,"Verify your membership through the event registration form")
 
 @api_router.post("/public/events/{event_id}/register")
 async def register_for_event(event_id: str, data: dict, background_tasks: BackgroundTasks):
@@ -2952,9 +3039,10 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
         mid = str(data.get("member_id") or "").strip()
         if not mid:
             raise HTTPException(400,"Membership ID required")
-        member = await db.members.find_one({"membership_id":mid,"status":"approved"},{"_id":0,"membership_type":1,"email":1,"phone":1,"membership_id":1})
+        member = await db.members.find_one({"membership_id":mid,"status":"approved"},{"_id":0,"id":1,"membership_type":1,"email":1,"phone":1,"membership_id":1})
         if not member or str(member.get("email") or "").strip().lower()!=email or re.sub(r"\D","",str(member.get("phone") or ""))!=re.sub(r"\D","",str(data.get("phone") or "")):
             raise HTTPException(400,"Membership details do not match the approved record")
+        await require_event_token(data.get("member_access_token"),event_id,"member",member["id"])
         plan_key=member.get("membership_type")
         plans=await public_get_membership_plans()
         settings=(event.get("registration_master") or {}).get("member_plans",{})
@@ -3057,7 +3145,8 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
              "event_venue": event.get("venue", ""), "venue_map_link": f'Map: {event.get("venue_map_link", "")}' if event.get("venue_map_link") else "", "total_amount": str(reg.total_amount), "payment_status": reg.payment_status}
         )
 
-    return {"message": "Registration successful", "registration": result}
+    payment_token=await issue_event_access(event_id,"payment",reg.id)
+    return {"message": "Registration successful", "registration": result,"event_access_token":payment_token}
 
 
 @api_router.get("/admin/events/{event_id}/registrations")
@@ -3726,12 +3815,13 @@ async def validate_membership_payment(member_id, membership_type, currency, amou
     return expected
 
 
-async def validate_event_payment(registration_id,email,currency,amount):
+async def validate_event_payment(registration_id,email,currency,amount,access_token):
     if not registration_id:
         raise HTTPException(400,"Save your event registration before paying")
     registration=await db.event_registrations.find_one({"id":registration_id},{"_id":0})
     if not registration or str(registration.get("email") or "").strip().lower()!=str(email or "").strip().lower():
         raise HTTPException(404,"Registration not found")
+    await require_event_token(access_token,registration["event_id"],"payment",registration_id)
     if registration.get("payment_status") in ("paid","verification_pending","refunded"):
         raise HTTPException(409,"Registration payment is already processed or awaiting verification")
     expected_currency=registration.get("currency") or ("USD" if registration.get("registration_category")=="international" else "INR")
@@ -3745,7 +3835,7 @@ async def create_payment_order(data: PaymentOrder):
     if data.event_registration_id or data.purpose=="event_registration":
         if data.purpose!="event_registration":
             raise HTTPException(400,"Invalid event payment purpose")
-        data.amount=await validate_event_payment(data.event_registration_id,data.member_email,data.currency,data.amount)
+        data.amount=await validate_event_payment(data.event_registration_id,data.member_email,data.currency,data.amount,data.event_access_token)
         # Event payment must never update an unrelated membership record.
         data.member_id=""
     elif data.purpose == "membership":
@@ -3879,7 +3969,7 @@ async def submit_utr_payment(data: dict):
     if data.get("event_registration_id") or purpose=="event_registration":
         if purpose!="event_registration":
             raise HTTPException(400,"Invalid event payment purpose")
-        amount=await validate_event_payment(data.get("event_registration_id"),data.get("email"),"INR",amount)
+        amount=await validate_event_payment(data.get("event_registration_id"),data.get("email"),"INR",amount,data.get("event_access_token"))
         data["member_id"]=""
     elif purpose == "membership":
         amount = await validate_membership_payment(data.get("member_id"), data.get("membership_type"), "INR", amount)
