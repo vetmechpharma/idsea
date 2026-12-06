@@ -148,31 +148,33 @@ export default function EventDetailPage() {
   if (loading) return <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><PublicNavbar /><div className="loading-spinner">Loading event...</div></div>;
   if (!event) return <div style={{ minHeight: '100vh' }}><PublicNavbar /><div style={{ paddingTop: '200px', textAlign: 'center', color: '#9ca3af' }}><h2>Event not found</h2><Link to="/events" style={{ color: '#2563eb' }}>Back to Events</Link></div><PublicFooter /></div>;
 
+  const config = event.conference_config || {};
+  const modules = config.modules || {};
   const imgSrc = resolveUrl(event.image_url);
   const brochureSrc = resolveUrl(event.brochure_url);
   const galleryImages = details.gallery_images || [];
   const themes = (details.themes || []).filter(t => t.trim());
   const importantDates = details.important_dates || [];
-  const sponsors = details.sponsors || [];
+  const sponsors = modules.sponsors === false ? [] : (details.sponsors || []);
   const committee = details.committee || [];
-  const hotels = event.premium_hotels || details.hotels || [];
+  const hotels = modules.accommodation === false ? [] : (event.premium_hotels || details.hotels || []);
   const contacts = details.contacts || [];
   const feeTiers = event.fee_tiers || [];
   const venueInfo = details.venue_info || {};
   const aboutContent = details.about_content || event.description || '';
   const objectives = (details.objectives || '').split('\n').filter(o => o.trim());
   const highlights = (details.highlights || '').split('\n').filter(h => h.trim());
-  const awards = (details.awards || '').split('\n').filter(a => a.trim());
+  const awards = modules.awards === false ? [] : (details.awards || '').split('\n').filter(a => a.trim());
   const countdownDate = details.countdown_date || '';
   const countdownLabel = details.countdown_label || 'Registration Closes In';
   const sightseeingPlaces = details.sightseeing_places || [];
   const weather = details.weather || '';
   const howToReach = details.how_to_reach || '';
-  const hasVenueSection = venueInfo.address || venueInfo.map_embed_url || howToReach || weather || sightseeingPlaces.length > 0;
+  const hasVenueSection = modules.travel !== false && (venueInfo.address || venueInfo.map_embed_url || howToReach || weather || sightseeingPlaces.length > 0);
 
   return (
     <div data-testid="event-detail-page" style={{ background: '#f8fafc' }}>
-      <SEOHead page="events" fallback={{ title: `${event.title} | IDSEA`, description: event.description?.slice(0, 160) }} />
+      <SEOHead page="events" preferFallback fallback={{ title: config.seo_title || `${event.title} | IDSEA`, description: config.seo_description || event.description?.replace(/<[^>]*>/g, '').slice(0, 160), keywords: config.seo_keywords, ogTitle: config.og_title, ogDescription: config.og_description, ogImage: resolveUrl(config.og_image || event.image_url), canonical: `${window.location.origin}/events/${config.slug || event.id}` }} />
       <PublicNavbar />
 
       {/* ═══ HERO BANNER ═══ */}
@@ -194,6 +196,7 @@ export default function EventDetailPage() {
             <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><Calendar size={16} style={{ color: '#4ade80' }} />{event.date}{event.end_date ? ` - ${event.end_date}` : ''}</span>
             <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><MapPin size={16} style={{ color: '#4ade80' }} />{event.venue}</span>
           </div>
+          {(config.theme || config.organizer) && <p style={{color:'white',fontSize:15}}>{[config.theme,config.organizer].filter(Boolean).join(' · ')}</p>}
           {countdownDate && <Countdown targetDate={countdownDate} label={countdownLabel} />}
           <div style={{ display: 'flex', gap: '14px', justifyContent: 'center', flexWrap: 'wrap', marginTop: '32px' }}>
             {brochureSrc && (
@@ -604,7 +607,7 @@ export default function EventDetailPage() {
       {/* Event Sponsors */}
       <section style={{ background: 'white', borderTop: '1px solid #e8edf2' }}>
         <div style={{ maxWidth: '1200px', margin: '0 auto', padding: '0 24px' }}>
-          <SponsorCarousel eventId={event?.id} fallbackHeading="Event Sponsors" />
+          {modules.sponsors !== false && <SponsorCarousel eventId={event?.id} fallbackHeading="Event Sponsors" />}
         </div>
       </section>
 
