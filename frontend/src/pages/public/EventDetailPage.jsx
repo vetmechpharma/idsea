@@ -132,21 +132,25 @@ function Avatar({ src, name, size = 80 }) {
 }
 
 /* ═══════════════════════════ MAIN PAGE ═══════════════════════════ */
-export default function EventDetailPage() {
+export default function EventDetailPage({preview=false}) {
   const { eventId } = useParams();
   const [event, setEvent] = useState(null);
   const [details, setDetails] = useState({});
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    Promise.all([
-      axios.get(`${API}/public/events/${eventId}`).then(r => setEvent(r.data)),
-      axios.get(`${API}/public/events/${eventId}/details`).then(r => setDetails(r.data)).catch(() => {}),
-    ]).catch(() => {}).finally(() => setLoading(false));
-  }, [eventId]);
+    let active=true;
+    setLoading(true); setEvent(null); setDetails({});
+    const request=preview?axios.get(API+'/admin/events/'+eventId+'/preview').then(r=>{if(active){setEvent(r.data.event);setDetails(r.data.details||{})}}):Promise.all([
+      axios.get(API+'/public/events/'+eventId).then(r=>{if(active)setEvent(r.data)}),
+      axios.get(API+'/public/events/'+eventId+'/details').then(r=>{if(active)setDetails(r.data)}).catch(()=>{})
+    ]);
+    request.catch(()=>{}).finally(()=>{if(active)setLoading(false)});
+    return()=>{active=false};
+  }, [eventId,preview]);
 
   if (loading) return <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><PublicNavbar /><div className="loading-spinner">Loading event...</div></div>;
-  if (!event) return <div style={{ minHeight: '100vh' }}><PublicNavbar /><div style={{ paddingTop: '200px', textAlign: 'center', color: '#9ca3af' }}><h2>Event not found</h2><Link to="/events" style={{ color: '#2563eb' }}>Back to Events</Link></div><PublicFooter /></div>;
+  if (!event) return <div style={{ minHeight: '100vh' }}><PublicNavbar /><div style={{ paddingTop: '200px', textAlign: 'center', color: '#9ca3af' }}><h2>Event not found</h2><Link to="/events" style={{ color: '#2563eb' }}>Back to Events</Link></div>{!preview && <PublicFooter />}</div>;
 
   const config = event.conference_config || {};
   const modules = config.modules || {};
@@ -174,12 +178,12 @@ export default function EventDetailPage() {
 
   return (
     <div data-testid="event-detail-page" style={{ background: '#f8fafc' }}>
-      <SEOHead page="events" preferFallback fallback={{ title: config.seo_title || `${event.title} | IDSEA`, description: config.seo_description || event.description?.replace(/<[^>]*>/g, '').slice(0, 160), keywords: config.seo_keywords, ogTitle: config.og_title, ogDescription: config.og_description, ogImage: resolveUrl(config.og_image || event.image_url), canonical: `${window.location.origin}/events/${config.slug || event.id}` }} />
-      <PublicNavbar />
+      <SEOHead page="events" noIndex={preview} preferFallback fallback={{ title: config.seo_title || `${event.title} | IDSEA`, description: config.seo_description || event.description?.replace(/<[^>]*>/g, '').slice(0, 160), keywords: config.seo_keywords, ogTitle: config.og_title, ogDescription: config.og_description, ogImage: resolveUrl(config.og_image || event.image_url), canonical: `${window.location.origin}/events/${config.slug || event.id}` }} />
+      {preview ? <div style={{padding:16,background:"#fef3c7",color:"#92400e"}}>Private draft preview · Registration disabled</div> : <PublicNavbar />}
 
       {/* ═══ HERO BANNER ═══ */}
       <div data-testid="event-hero" style={{ position: 'relative', minHeight: '75vh', display: 'flex', alignItems: 'center', overflow: 'hidden' }}>
-        <div style={{ position: 'absolute', inset: 0, background: '#0c3c60', zIndex: 0 }} />
+        <div style={{ position: 'absolute', inset: 0, background: config.accent_color || '#0c3c60', zIndex: 0 }} />
         {galleryImages.length > 0 ? (
           <GallerySlider images={galleryImages} />
         ) : imgSrc ? (
@@ -196,6 +200,8 @@ export default function EventDetailPage() {
             <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><Calendar size={16} style={{ color: '#4ade80' }} />{event.date}{event.end_date ? ` - ${event.end_date}` : ''}</span>
             <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><MapPin size={16} style={{ color: '#4ade80' }} />{event.venue}</span>
           </div>
+          {config.event_logo && <img src={resolveUrl(config.event_logo)} alt="Event logo" style={{maxWidth:140,maxHeight:100,objectFit:'contain',margin:'0 auto 15px'}}/>}
+          {config.institutions?.length > 0 && <div style={{display:'flex',flexWrap:'wrap',justifyContent:'center',gap:16,margin:16}}>{config.institutions.map((item,i)=><div key={i} style={{color:'white',maxWidth:160}}>{item.logo && <img src={resolveUrl(item.logo)} alt={item.name} style={{height:55,maxWidth:120,objectFit:'contain',background:'white',borderRadius:4}}/>}<div>{item.name}</div><small>{item.type}</small></div>)}</div>}
           {(config.theme || config.organizer) && <p style={{color:'white',fontSize:15}}>{[config.theme,config.organizer].filter(Boolean).join(' · ')}</p>}
           {countdownDate && <Countdown targetDate={countdownDate} label={countdownLabel} />}
           <div style={{ display: 'flex', gap: '14px', justifyContent: 'center', flexWrap: 'wrap', marginTop: '32px' }}>
@@ -607,11 +613,11 @@ export default function EventDetailPage() {
       {/* Event Sponsors */}
       <section style={{ background: 'white', borderTop: '1px solid #e8edf2' }}>
         <div style={{ maxWidth: '1200px', margin: '0 auto', padding: '0 24px' }}>
-          {modules.sponsors !== false && <SponsorCarousel eventId={event?.id} fallbackHeading="Event Sponsors" />}
+          {!preview && modules.sponsors !== false && <SponsorCarousel eventId={event?.id} fallbackHeading="Event Sponsors" />}
         </div>
       </section>
 
-      <PublicFooter />
+      {!preview && <PublicFooter />}
     </div>
   );
 }

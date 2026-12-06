@@ -95,6 +95,7 @@ ROLE_PERMISSIONS = {
     "super_admin": ["*"],
     "admin": ["members", "events", "certificates", "cms", "email", "whatsapp", "payments", "gallery", "announcements", "publications", "executive", "archives"],
     "event_manager": ["events", "certificates", "gallery"],
+    "conference_staff": ["events"],
 }
 
 
@@ -550,7 +551,7 @@ def create_access_token(data: dict) -> str:
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 
-async def get_current_admin(credentials: HTTPAuthorizationCredentials = Depends(security)):
+async def get_current_admin(request: Request, credentials: HTTPAuthorizationCredentials = Depends(security)):
     try:
         payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
         admin_id = payload.get("sub")
@@ -559,6 +560,14 @@ async def get_current_admin(credentials: HTTPAuthorizationCredentials = Depends(
         admin = await db.admins.find_one({"id": admin_id}, {"_id": 0})
         if not admin:
             raise HTTPException(status_code=401, detail="Admin not found")
+        if admin.get("role") == "conference_staff":
+            path = request.url.path
+            allowed = request.method == "GET" and (
+                path in ("/api/auth/me", "/api/admin/events") or
+                re.fullmatch(r"/api/admin/events/[^/]+/(dashboard|preview|registrations|registrations/export|registrations/export/pdf|registrations/accommodation-report)", path)
+            )
+            if not allowed:
+                raise HTTPException(403, "Conference staff access is limited to assigned event operations")
         return admin
     except JWTError:
         raise HTTPException(status_code=401, detail="Invalid token")
@@ -1283,7 +1292,7 @@ async def admin_create_user(data: dict, admin=Depends(get_current_admin)):
     permissions = data.get("permissions", [])
     if not email or not password or not username:
         raise HTTPException(400, "Email, username and password required")
-    if role not in ("super_admin", "admin", "event_manager"):
+    if role not in ("super_admin", "admin", "event_manager", "conference_staff"):
         raise HTTPException(400, "Invalid role")
     existing = await db.admins.find_one({"email": email})
     if existing:
@@ -1309,7 +1318,7 @@ async def admin_update_user(user_id: str, data: dict, admin=Depends(get_current_
         update["username"] = data["username"]
     if "email" in data and data["email"]:
         update["email"] = data["email"].strip().lower()
-    if "role" in data and data["role"] in ("super_admin", "admin", "event_manager"):
+    if "role" in data and data["role"] in ("super_admin", "admin", "event_manager", "conference_staff"):
         update["role"] = data["role"]
     if "permissions" in data:
         update["permissions"] = data["permissions"]
@@ -1538,6 +1547,7 @@ def public_event_payload(event):
     event["registration_enabled"] = event_registration_open(event)
     config = dict(event.get("conference_config") or {})
     config.pop("assigned_admin_ids", None)
+    event.pop("lifecycle_history", None)
     event["conference_config"] = config
     return event
 
@@ -1554,11 +1564,11 @@ def validate_conference_config(data):
     allowed = {"short_name", "event_type", "mode", "level", "theme", "slug", "registration_start",
         "registration_end", "abstract_start", "abstract_end", "organizer", "collaborators",
         "seo_title", "seo_description", "seo_keywords", "og_image", "og_title", "og_description",
-        "modules", "venues", "assigned_admin_ids"}
+        "modules", "venues", "assigned_admin_ids", "event_logo", "mobile_banner", "accent_color", "institutions"}
     if set(c) - allowed:
         raise HTTPException(400, "Unknown conference configuration fields")
     for key, value in c.items():
-        if key not in ("modules", "venues", "assigned_admin_ids") and (not isinstance(value, str) or len(value) > 2000):
+        if key not in ("modules", "venues", "assigned_admin_ids", "institutions") and (not isinstance(value, str) or len(value) > 2000):
             raise HTTPException(400, f"Invalid {key}")
     for key in ("registration_start", "registration_end", "abstract_start", "abstract_end"):
         if c.get(key):
@@ -1580,6 +1590,14 @@ def validate_conference_config(data):
         value = c.get(key, [])
         if not isinstance(value, list) or len(value) > 100 or any(not isinstance(v, str) or len(v)>500 for v in value):
             raise HTTPException(400, f"Invalid {key}")
+    institutions = c.get("institutions", [])
+    if not isinstance(institutions, list) or len(institutions)>30:
+        raise HTTPException(400, "Invalid institution list")
+    for institution in institutions:
+        if not isinstance(institution, dict) or set(institution)-{"name","logo","website","type"} or any(not isinstance(v,str) or len(v)>1000 for v in institution.values()):
+            raise HTTPException(400, "Invalid institution")
+    if c.get("accent_color") and not re.fullmatch(r"#[0-9a-fA-F]{6}", c["accent_color"]):
+        raise HTTPException(400, "Invalid accent colour")
     if c.get("mode") and c["mode"] not in ("physical", "virtual", "hybrid"):
         raise HTTPException(400, "Invalid event mode")
 
@@ -1587,6 +1605,8 @@ async def validate_event_config_write(data, event_id=None):
     validate_conference_config(data)
     c = data.get("conference_config") or {}
     slug = c.get("slug")
+    if slug:
+        await ensure_event_slug_index()
     if slug and await db.events.find_one({"id": {"$ne": event_id}, "$or": [{"id": slug}, {"conference_config.slug": slug}]}):
         raise HTTPException(409, "Event slug already exists")
     if data.get("date") and data.get("end_date") and data["date"] > data["end_date"]:
@@ -2412,24 +2432,127 @@ async def send_renewal_reminders(data: dict, background_tasks: BackgroundTasks, 
 
 # =================== ADMIN EVENT ROUTES ===================
 
+async def require_event_access(admin, event_id, permission="view"):
+    check_permission(admin, "events")
+    event = await db.events.find_one({"id": event_id}, {"_id": 0})
+    if not event:
+        raise HTTPException(404, "Event not found")
+    if admin.get("role") == "conference_staff":
+        if admin["id"] not in (event.get("conference_config") or {}).get("assigned_admin_ids", []):
+            raise HTTPException(403, "Event is not assigned to you")
+    return event
+
+async def ensure_event_slug_index():
+    # Partial unique index permits legacy events without a slug.
+    try:
+        await db.events.create_index("conference_config.slug", name="conference_slug_unique",
+            unique=True, partialFilterExpression={"conference_config.slug": {"$type": "string", "$gt": ""}})
+    except Exception:
+        logging.exception("Conference slug index unavailable")
+        raise HTTPException(503, "Cannot verify unique event URLs; contact administrator")
+
+@api_router.get("/admin/events/{event_id}/dashboard")
+async def conference_dashboard(event_id: str, admin=Depends(get_current_admin)):
+    event = await require_event_access(admin, event_id)
+    query = {"event_id": event_id}
+    registrations = await db.event_registrations.count_documents(query)
+    paid = await db.event_registrations.count_documents({**query, "payment_status": "paid"})
+    categories = await db.event_registrations.aggregate([{"$match": query},{"$group":{"_id":"$registration_category","count":{"$sum":1}}}]).to_list(None)
+    currencies = await db.event_registrations.aggregate([{"$match":query},{"$lookup":{"from":"payments","localField":"id","foreignField":"event_registration_id","as":"payments"}},{"$unwind":"$payments"},{"$match":{"payments.status":"paid"}},{"$group":{"_id":"$payments.currency","amount":{"$sum":"$payments.amount"}}}]).to_list(None)
+    return {"event":public_event_payload(event),"registration_count":registrations,"paid_count":paid,
+        "not_paid_count":registrations-paid,"categories":categories,"payment_totals":currencies,
+        "accommodation_count":await db.event_registrations.count_documents({**query,"accommodation_choice":{"$exists":True,"$nin":["","none",None]}}),
+        "sponsor_count":await db.sponsors.count_documents(query),
+        "certificate_count":await db.certificate_records.count_documents(query),
+        "history":event.get("lifecycle_history", [])[-50:]}
+
+@api_router.get("/admin/events/{event_id}/preview")
+async def conference_preview(event_id: str, admin=Depends(get_current_admin)):
+    event = await require_event_access(admin, event_id)
+    details = await db.event_details.find_one({"event_id":event_id},{"_id":0})
+    return {"event":{**public_event_payload(event),"registration_enabled":False},"details":details or {}}
+
+@api_router.get("/admin/events/{event_id}/staff")
+async def conference_staff_list(event_id: str, admin=Depends(get_current_admin)):
+    if admin.get("role") != "super_admin":
+        raise HTTPException(403, "Super administrator required")
+    event = await require_event_access(admin,event_id)
+    staff = await db.admins.find({"role":"conference_staff"},{"_id":0,"id":1,"username":1,"email":1}).to_list(500)
+    return {"staff":staff,"assigned":(event.get("conference_config") or {}).get("assigned_admin_ids",[])}
+
+@api_router.put("/admin/events/{event_id}/staff")
+async def conference_assign_staff(event_id: str, data: dict, admin=Depends(get_current_admin)):
+    if admin.get("role") != "super_admin":
+        raise HTTPException(403, "Super administrator required")
+    event = await require_event_access(admin,event_id)
+    ids = data.get("ids",[])
+    if not isinstance(ids,list) or len(ids)>100 or any(not isinstance(i,str) for i in ids):
+        raise HTTPException(400,"Invalid staff list")
+    ids = list(set(ids))
+    if await db.admins.count_documents({"id":{"$in":ids},"role":"conference_staff"}) != len(ids):
+        raise HTTPException(400,"Only conference staff accounts can be assigned")
+    if event.get("conference_config") is None:
+        await db.events.update_one({"id":event_id,"conference_config":None},{"$set":{"conference_config":{}}})
+    await db.events.update_one({"id":event_id},{"$set":{"conference_config.assigned_admin_ids":ids}})
+    return {"message":"Staff assignments saved"}
+
+@api_router.post("/admin/events/{event_id}/duplicate")
+async def conference_duplicate(event_id: str, data: dict, admin=Depends(get_current_admin)):
+    event = await require_event_access(admin,event_id)
+    selected = data.get("sections",[])
+    if not isinstance(selected,list) or any(not isinstance(x,str) for x in selected):
+        raise HTTPException(400,"Invalid duplicate selection")
+    selected=set(selected)
+    payload={k:event[k] for k in ("title","venue") if k in event}
+    payload.update({"title":event["title"]+" (Copy)","date":"","end_date":"","status":"draft","is_visible":False,"registration_enabled":False})
+    groups={"basic":["description","venue_map_link","image_url","brochure_url"],"fees":["fee_tiers","registration_fee","allow_membership_registration"],"accommodation":["accommodation","premium_hotels","additional_person_fee","additional_person_fee_usd"],"addons":["registration_addons"]}
+    for group,keys in groups.items():
+        if group in selected:
+            payload.update({k:event[k] for k in keys if k in event})
+    if "fee_tiers" in payload:
+        payload["fee_tiers"]=[{**tier,"deadline":""} for tier in payload["fee_tiers"]]
+    c=event.get("conference_config") or {}
+    config={}
+    config_groups={"basic":["short_name","event_type","mode","level","theme","venues"],"branding":["event_logo","mobile_banner","accent_color","institutions","organizer","collaborators"],"modules":["modules"],"seo":["seo_title","seo_description","seo_keywords","og_title","og_description","og_image"]}
+    for group,keys in config_groups.items():
+        if group in selected:
+            config.update({k:c[k] for k in keys if k in c})
+    payload["conference_config"]=config
+    new_event=Event(**payload).model_dump()
+    await db.events.insert_one(dict(new_event))
+    details=await db.event_details.find_one({"event_id":event_id},{"_id":0}) or {}
+    copied={}
+    for group,keys in {"details":["gallery_images","about_content","objectives","highlights","themes","awards","venue_info","how_to_reach","weather","sightseeing_places"],"sponsors":["sponsors"],"committee":["committee","contacts"]}.items():
+        if group in selected:
+            copied.update({k:details[k] for k in keys if k in details})
+    if copied:
+        await db.event_details.insert_one({"event_id":new_event["id"],**copied})
+    return new_event
+
 @api_router.get("/admin/events")
 async def admin_get_events(admin=Depends(get_current_admin)):
     check_permission(admin, "events")
-    return await db.events.find({}, {"_id": 0}).sort("date", -1).to_list(200)
+    return await db.events.find({"conference_config.assigned_admin_ids":admin["id"]} if admin.get("role")=="conference_staff" else {}, {"_id": 0}).sort("date", -1).to_list(200)
 
 
 @api_router.post("/admin/events")
 async def admin_create_event(data: EventCreate, background_tasks: BackgroundTasks, admin=Depends(get_current_admin)):
     check_permission(admin, "events")
     payload = data.model_dump()
+    if payload.get("conference_config"):
+        payload["conference_config"].pop("assigned_admin_ids",None)
     await validate_event_config_write(payload)
     event = Event(**payload)
-    await db.events.insert_one(event.model_dump())
+    try:
+        await db.events.insert_one(event.model_dump())
+    except DuplicateKeyError:
+        raise HTTPException(409,"Event URL already exists")
     return event.model_dump()
 
 
 @api_router.post("/admin/events/{event_id}/notify")
 async def notify_event(event_id: str, background_tasks: BackgroundTasks, membership_type: str = "all", admin=Depends(get_current_admin)):
+    await require_event_access(admin,event_id)
     """Send event notification to approved members in batches (50 per 30 mins)"""
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
@@ -2440,13 +2563,13 @@ async def notify_event(event_id: str, background_tasks: BackgroundTasks, members
 
 @api_router.put("/admin/events/{event_id}/close")
 async def close_event(event_id: str, background_tasks: BackgroundTasks, admin=Depends(get_current_admin)):
+    await require_event_access(admin,event_id)
     """Close event and auto-send participation certificates to all approved members"""
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
-    await db.events.update_one({"id": event_id}, {"$set": {"status": "completed", "updated_at": now_iso()}})
-    background_tasks.add_task(send_event_participation_certificates, event)
-    return {"message": "Event closed. Participation certificates are being sent to all approved members."}
+    await db.events.update_one({"id": event_id}, {"$set": {"status": "completed", "registration_enabled":False,"updated_at": now_iso()},"$push":{"lifecycle_history":{"from":event.get("status"),"to":"completed","by":admin.get("username"),"at":now_iso()}}})
+    return {"message": "Event closed. Certificates must be issued separately."}
 
 
 @api_router.put("/admin/events/{event_id}")
@@ -2456,7 +2579,18 @@ async def admin_update_event(event_id: str, data: EventCreate, admin=Depends(get
     if "conference_config" not in data.model_fields_set:
         payload.pop("conference_config", None)
     await validate_event_config_write(payload, event_id)
-    result = await db.events.update_one({"id": event_id}, {"$set": payload})
+    previous = await require_event_access(admin,event_id)
+    if "conference_config" in payload:
+        config = dict(payload["conference_config"] or {})
+        config["assigned_admin_ids"] = (previous.get("conference_config") or {}).get("assigned_admin_ids",[])
+        payload["conference_config"] = config
+    update = {"$set":payload}
+    if previous.get("status") != payload.get("status") or previous.get("is_visible",True) != payload.get("is_visible",True):
+        update["$push"]={"lifecycle_history":{"from":previous.get("status"),"to":payload.get("status"),"visible":payload.get("is_visible"),"by":admin.get("username"),"at":now_iso()}}
+    try:
+        result = await db.events.update_one({"id": event_id}, update)
+    except DuplicateKeyError:
+        raise HTTPException(409,"Event URL already exists")
     if not result.matched_count:
         raise HTTPException(404, "Event not found")
     return {"message": "Event updated"}
@@ -2465,7 +2599,8 @@ async def admin_update_event(event_id: str, data: EventCreate, admin=Depends(get
 @api_router.delete("/admin/events/{event_id}")
 async def admin_delete_event(event_id: str, admin=Depends(get_current_admin)):
     check_permission(admin, "events")
-    result = await db.events.update_one({"id": event_id}, {"$set": {"status": "archived", "is_visible": False, "registration_enabled": False}})
+    event = await require_event_access(admin,event_id)
+    result = await db.events.update_one({"id": event_id}, {"$set": {"status": "archived", "is_visible": False, "registration_enabled": False},"$push":{"lifecycle_history":{"from":event.get("status"),"to":"archived","by":admin.get("username"),"at":now_iso()}}})
     if not result.matched_count:
         raise HTTPException(404, "Event not found")
     return {"message": "Event archived"}
@@ -2624,12 +2759,14 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
 
 @api_router.get("/admin/events/{event_id}/registrations")
 async def admin_get_event_registrations(event_id: str, admin=Depends(get_current_admin)):
+    await require_event_access(admin,event_id)
     regs = await db.event_registrations.find({"event_id": event_id}, {"_id": 0}).sort("created_at", -1).to_list(5000)
     return regs
 
 
 @api_router.get("/admin/events/{event_id}/registrations/export")
 async def admin_export_event_registrations(event_id: str, admin=Depends(get_current_admin)):
+    await require_event_access(admin,event_id)
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
@@ -2787,6 +2924,7 @@ async def admin_delete_registration(reg_id: str, admin=Depends(get_current_admin
 
 @api_router.post("/admin/events/{event_id}/register-manual")
 async def admin_manual_registration(event_id: str, data: dict, admin=Depends(get_current_admin)):
+    await require_event_access(admin,event_id)
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
@@ -2834,6 +2972,7 @@ async def admin_manual_registration(event_id: str, data: dict, admin=Depends(get
 
 @api_router.get("/admin/events/{event_id}/registrations/export/pdf")
 async def admin_export_registrations_pdf(event_id: str, admin=Depends(get_current_admin)):
+    await require_event_access(admin,event_id)
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
@@ -2901,6 +3040,7 @@ async def admin_export_registrations_pdf(event_id: str, admin=Depends(get_curren
 
 @api_router.get("/admin/events/{event_id}/registrations/accommodation-report")
 async def admin_export_accommodation_report(event_id: str, admin=Depends(get_current_admin)):
+    await require_event_access(admin,event_id)
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
@@ -3021,6 +3161,7 @@ async def admin_send_accommodation_details(reg_id: str, data: dict, admin=Depend
 
 @api_router.post("/admin/events/{event_id}/registrations/send-all-accommodation")
 async def admin_send_all_accommodation(event_id: str, data: dict, admin=Depends(get_current_admin)):
+    await require_event_access(admin,event_id)
     channel = data.get("channel", "email")
     regs = await db.event_registrations.find(
         {"event_id": event_id, "accommodation_choice": {"$ne": "self"},
@@ -4329,6 +4470,7 @@ async def gen_cert_member(tpl_id: str, member_id: str, admin=Depends(get_current
 
 @api_router.post("/admin/certificate-templates/{tpl_id}/generate-event/{event_id}")
 async def gen_cert_event_bulk(tpl_id: str, event_id: str, admin=Depends(get_current_admin)):
+    await require_event_access(admin,event_id)
     import zipfile as zf
     t = await db.certificate_templates.find_one({"id": tpl_id}, {"_id": 0})
     ev = await db.events.find_one({"id": event_id}, {"_id": 0})

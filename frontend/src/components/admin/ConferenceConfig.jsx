@@ -1,4 +1,5 @@
 import React from 'react';
+import { FileUpload } from './FileUpload';
 
 export const MODULES = [
  ['registration','Online registration'],['payments','Online payments'],['international','International delegates'],
@@ -25,6 +26,18 @@ export default function ConferenceConfig({form,setForm}) {
  {field('abstract_start','Abstract submission opens','date')}{field('abstract_end','Abstract submission closes','date')}
  </div>
  <label className="form-group" style={{display:'block'}}><span className="form-label">Additional venues / halls (one per line)</span><textarea className="form-input" rows={3} value={(c.venues||[]).join('\n')} onChange={e=>update('venues',e.target.value.split('\n'))}/></label>
+ <h3>Branding and institutions</h3>
+ <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(220px,1fr))',gap:12}}>
+ {field('event_logo','Event logo URL')}{field('mobile_banner','Mobile banner URL')}{field('accent_color','Accent colour (#0c3c60)')}
+ <FileUpload accept="image/*" label="Upload event logo" onUpload={url=>update('event_logo',url)}/>
+ <FileUpload accept="image/*" label="Upload mobile banner" onUpload={url=>update('mobile_banner',url)}/>
+ </div>
+ {(c.institutions||[]).map((item,i)=><div key={i} className="admin-card" style={{marginBottom:8}}>
+ {['name','logo','website'].map(k=><label key={k} style={{display:'block'}}>{k}<input className="form-input" value={item[k]||''} onChange={e=>update('institutions',c.institutions.map((x,j)=>j===i?{...x,[k]:e.target.value}:x))}/></label>)}
+ <select className="form-select" value={item.type||'Organizing'} onChange={e=>update('institutions',c.institutions.map((x,j)=>j===i?{...x,type:e.target.value}:x))}><option>Organizing</option><option>Collaborating</option></select>
+ <FileUpload accept="image/*" label="Upload institution logo" onUpload={url=>update('institutions',c.institutions.map((x,j)=>j===i?{...x,logo:url}:x))}/>
+ <button type="button" className="btn-secondary" onClick={()=>update('institutions',c.institutions.filter((_,j)=>j!==i))}>Remove institution</button></div>)}
+ <button type="button" className="btn-secondary" onClick={()=>update('institutions',[...(c.institutions||[]),{name:'',logo:'',website:'',type:'Organizing'}])}>Add institution</button>
  <h3>Module controls</h3>
  <p style={{fontSize:12,color:'#64748b'}}>Registration, sponsor, accommodation, travel and award presentation controls apply to existing public content. Other switches are planned configuration for later phases, not enabled features.</p>
  <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(240px,1fr))',gap:8}}>

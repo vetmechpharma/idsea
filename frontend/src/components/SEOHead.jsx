@@ -7,7 +7,7 @@ const SITE_NAME = 'IDSEA';
 
 let seoCache = {};
 
-export default function SEOHead({ page, fallback = {}, preferFallback = false }) {
+export default function SEOHead({ page, fallback = {}, preferFallback = false, noIndex = false }) {
   const [seo, setSeo] = useState(seoCache[page] || {});
   const [cms, setCms] = useState(seoCache['_cms'] || {});
 
@@ -40,7 +40,7 @@ export default function SEOHead({ page, fallback = {}, preferFallback = false })
       <title>{title}</title>
       <meta name="description" content={description} />
       <meta name="keywords" content={keywords} />
-      <meta name="robots" content="index, follow" />
+      <meta name="robots" content={noIndex ? "noindex, nofollow" : "index, follow"} />
       <link rel="canonical" href={canonical} />
       <link rel="icon" href={faviconUrl} type="image/png" />
       <link rel="shortcut icon" href={faviconUrl} type="image/png" />

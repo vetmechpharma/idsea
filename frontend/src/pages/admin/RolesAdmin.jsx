@@ -6,6 +6,7 @@ import { API } from '../../contexts/AuthContext';
 const ROLES = [
   { value: 'super_admin', label: 'Super Admin', color: '#dc2626', bg: '#fef2f2', icon: ShieldAlert, desc: 'Full access to everything' },
   { value: 'admin', label: 'Admin', color: '#2563eb', bg: '#eff6ff', icon: ShieldCheck, desc: 'All features except user management' },
+  { value: 'conference_staff', label: 'Conference Staff', color: '#0369a1', bg: '#e0f2fe', icon: Shield, desc: 'Read and export assigned event registrations only' },
   { value: 'event_manager', label: 'Event Manager', color: '#059669', bg: '#ecfdf5', icon: Shield, desc: 'Events, registrations, certificates, gallery' },
 ];
 
