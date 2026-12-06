@@ -1616,12 +1616,14 @@ async def get_public_event_details(event_id: str):
 
 @api_router.get("/admin/events/{event_id}/details")
 async def get_admin_event_details(event_id: str, admin=Depends(get_current_admin)):
+    check_permission(admin, "events")
     doc = await db.event_details.find_one({"event_id": event_id}, {"_id": 0})
     return doc or {"event_id": event_id}
 
 
 @api_router.put("/admin/events/{event_id}/details")
 async def update_admin_event_details(event_id: str, data: dict, admin=Depends(get_current_admin)):
+    check_permission(admin, "events")
     data["event_id"] = event_id
     data["updated_at"] = now_iso()
     await db.event_details.update_one(
@@ -1830,7 +1832,7 @@ Sitemap: {base_url}/api/public/sitemap.xml
 @api_router.get("/public/sitemap.xml")
 async def get_sitemap_xml():
     from fastapi.responses import Response
-    base_url = "https://idsea.org"
+    base_url = "https://idsea.in"
     pages = [
         {"loc": "/", "priority": "1.0", "changefreq": "weekly"},
         {"loc": "/about", "priority": "0.9", "changefreq": "monthly"},
@@ -1842,6 +1844,11 @@ async def get_sitemap_xml():
         {"loc": "/contact", "priority": "0.7", "changefreq": "yearly"},
         {"loc": "/apply", "priority": "0.8", "changefreq": "monthly"},
     ]
+    from urllib.parse import quote
+    async for event in db.events.find({"is_visible": {"$ne": False}, "status": {"$nin": ["draft", "archived"]}}, {"id": 1, "conference_config.slug": 1}):
+        key = (event.get("conference_config") or {}).get("slug") or event.get("id")
+        if key:
+            pages.append({"loc": "/events/" + quote(str(key), safe=""), "priority": "0.8", "changefreq": "weekly"})
     urls = ""
     for p in pages:
         urls += f"""  <url>
@@ -2407,11 +2414,13 @@ async def send_renewal_reminders(data: dict, background_tasks: BackgroundTasks, 
 
 @api_router.get("/admin/events")
 async def admin_get_events(admin=Depends(get_current_admin)):
+    check_permission(admin, "events")
     return await db.events.find({}, {"_id": 0}).sort("date", -1).to_list(200)
 
 
 @api_router.post("/admin/events")
 async def admin_create_event(data: EventCreate, background_tasks: BackgroundTasks, admin=Depends(get_current_admin)):
+    check_permission(admin, "events")
     payload = data.model_dump()
     await validate_event_config_write(payload)
     event = Event(**payload)
@@ -2442,6 +2451,7 @@ async def close_event(event_id: str, background_tasks: BackgroundTasks, admin=De
 
 @api_router.put("/admin/events/{event_id}")
 async def admin_update_event(event_id: str, data: EventCreate, admin=Depends(get_current_admin)):
+    check_permission(admin, "events")
     payload = data.model_dump()
     if "conference_config" not in data.model_fields_set:
         payload.pop("conference_config", None)
@@ -2454,10 +2464,10 @@ async def admin_update_event(event_id: str, data: EventCreate, admin=Depends(get
 
 @api_router.delete("/admin/events/{event_id}")
 async def admin_delete_event(event_id: str, admin=Depends(get_current_admin)):
-    if await db.event_registrations.find_one({"event_id": event_id}, {"_id": 1}):
-        raise HTTPException(409, "Event has registrations. Archive it instead of deleting.")
-    # Preserve the event and its related content, even when there are no registrations.
-    await db.events.update_one({"id": event_id}, {"$set": {"status": "archived", "is_visible": False, "registration_enabled": False}})
+    check_permission(admin, "events")
+    result = await db.events.update_one({"id": event_id}, {"$set": {"status": "archived", "is_visible": False, "registration_enabled": False}})
+    if not result.matched_count:
+        raise HTTPException(404, "Event not found")
     return {"message": "Event archived"}
 
 
