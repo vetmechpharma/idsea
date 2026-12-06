@@ -2925,6 +2925,7 @@ async def get_event_registration_info(event_id: str):
         "allow_membership_registration": event.get("allow_membership_registration", False),
         "membership_plans": plans,
         "event_member_plans": eligible_plans,
+        "capacity": await capacity_snapshot(event_id),
         "additional_person_fee": event.get("additional_person_fee", 0),
         "additional_person_fee_usd": event.get("additional_person_fee_usd", 0),
         "registration_addons": event.get("registration_addons", []),
@@ -3137,10 +3138,12 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
     document=reg.model_dump()
     document["public_registration_key"]=event_token_hash(event_id+"\n"+email)
     try:
-        await db.event_registrations.insert_one(document)
-    except DuplicateKeyError:
+        await capacity_insert(event_id, document)
+    except (DuplicateKeyError, HTTPException) as exc:
         if reservation:
             await db.event_coupons.update_one({"_id":reservation["key"],"claims.registration_id":reg.id},{"$inc":{"used":-1},"$pull":{"claims":{"registration_id":reg.id}}})
+        if isinstance(exc, HTTPException):
+            raise exc
         raise HTTPException(409,"A registration already exists for this email. Use resume registration.")
 
     # If wants membership, create a pending member application
@@ -3264,7 +3267,7 @@ async def create_complimentary_delegate(event_id:str,data:dict,admin=Depends(get
     reg=EventRegistration(event_id=event_id,delegate_id=await allocate_delegate_id(event),name=name,email=email,phone=phone,registration_category=category,registration_category_label=master.get("categories",{}).get(category,{}).get("label") or category.replace("_"," ").title(),currency="USD" if category=="international" else "INR",payment_status="complimentary",payment_mode="waiver",complimentary_reason=reason)
     await db.event_registrations.create_index("public_registration_key",unique=True,partialFilterExpression={"public_registration_key":{"$type":"string"}},name="unique_public_event_registration")
     try:
-        await db.event_registrations.insert_one({**reg.model_dump(),"public_registration_key":event_token_hash(event_id+"\n"+email),"complimentary_approved_by":admin.get("username"),"complimentary_approved_at":now_iso()})
+        await capacity_insert(event_id, {**reg.model_dump(),"public_registration_key":event_token_hash(event_id+"\n"+email),"complimentary_approved_by":admin.get("username"),"complimentary_approved_at":now_iso()})
     except DuplicateKeyError:
         raise HTTPException(409,"Delegate already registered")
     return {"registration":reg.model_dump()}
@@ -3509,7 +3512,7 @@ async def admin_delete_registration(reg_id: str, admin=Depends(get_current_admin
 
 @api_router.post("/admin/events/{event_id}/register-manual")
 async def admin_manual_registration(event_id: str, data: dict, admin=Depends(get_current_admin)):
-    await require_event_access(admin,event_id)
+    await require_event_access(admin,event_id,"registrations")
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
@@ -3551,7 +3554,7 @@ async def admin_manual_registration(event_id: str, data: dict, admin=Depends(get
     )
     reg.delegate_id=await allocate_delegate_id(event)
     reg.currency="USD" if reg.registration_category=="international" else "INR"
-    await db.event_registrations.insert_one(reg.model_dump())
+    await capacity_insert(event_id, reg.model_dump())
     result = reg.model_dump()
     result.pop("_id", None)
     return {"message": "Registration created", "registration": result}
@@ -7693,6 +7696,195 @@ async def public_get_archive(slug_or_id: str):
     if not a: raise HTTPException(404, "Archive not found")
     return a
 
+
+
+
+
+# =================== CONFERENCE360 OPERATIONS ===================
+# Capacity counts saved delegate registrations (including unpaid and waived).
+# A separate durable Mongo lock serializes capacity changes and registration inserts
+# across workers. A crash leaves a fail-closed lock; never expire it during a write.
+from contextlib import asynccontextmanager
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+@asynccontextmanager
+async def capacity_guard(event_id):
+    owner = str(uuid.uuid4())
+    for attempt in range(20):
+        try:
+            await db.event_capacity_locks.insert_one({"_id":event_id,"owner":owner,"created_at":now_iso()})
+            break
+        except DuplicateKeyError:
+            await asyncio.sleep(0.1)
+    else:
+        raise HTTPException(503,"Registration capacity is busy. Please try again or contact IDSEA.")
+    try:
+        yield
+    finally:
+        await db.event_capacity_locks.delete_one({"_id":event_id,"owner":owner})
+
+async def capacity_snapshot(event_id):
+    config = await db.event_capacity.find_one({"_id":event_id}) or {}
+    limit = config.get("limit",0)
+    count = await db.event_registrations.count_documents({"event_id":event_id})
+    return {"limit":limit,"used":count,"available":max(0,limit-count) if limit else None,
+            "full":bool(limit and count>=limit),"waitlist_enabled":bool(config.get("waitlist_enabled",False))}
+
+async def capacity_insert(event_id, document):
+    async with capacity_guard(event_id):
+        info = await capacity_snapshot(event_id)
+        if info["full"]:
+            raise HTTPException(409,"Event capacity reached. Join the waiting list if enabled.")
+        await db.event_registrations.insert_one(document)
+
+async def require_conference_manager(admin,event_id):
+    event = await require_event_access(admin,event_id,"registrations")
+    if admin.get("role")=="conference_staff":
+        raise HTTPException(403,"Conference manager access required")
+    return event
+
+@api_router.get("/admin/events/{event_id}/capacity")
+async def admin_event_capacity(event_id:str,admin=Depends(get_current_admin)):
+    await require_conference_manager(admin,event_id)
+    queue=await db.event_waitlist.find({"event_id":event_id},{"_id":0,"email_key":0}).sort("created_at",1).limit(500).to_list(500)
+    return {"capacity":await capacity_snapshot(event_id),"waitlist":queue,
+            "waitlist_total":await db.event_waitlist.count_documents({"event_id":event_id})}
+
+@api_router.put("/admin/events/{event_id}/capacity")
+async def admin_save_event_capacity(event_id:str,data:dict,admin=Depends(get_current_admin)):
+    await require_conference_manager(admin,event_id)
+    limit=data.get("limit")
+    enabled=data.get("waitlist_enabled",False)
+    if type(limit) is not int or not 0<=limit<=100000 or type(enabled) is not bool or (enabled and not limit):
+        raise HTTPException(400,"Use a whole-number capacity; 0 means unlimited. Waiting list requires a limit.")
+    async with capacity_guard(event_id):
+        used=await db.event_registrations.count_documents({"event_id":event_id})
+        if limit and limit<used:
+            raise HTTPException(400,"Capacity cannot be less than saved registrations")
+        await db.event_capacity.update_one({"_id":event_id},{"$set":{"limit":limit,"waitlist_enabled":enabled,"updated_by":admin.get("username"),"updated_at":now_iso()}},upsert=True)
+    return await capacity_snapshot(event_id)
+
+@api_router.post("/public/events/{event_id}/waiting-list")
+async def public_event_waitlist(event_id:str,data:dict):
+    event=await db.events.find_one({"id":event_id},{"_id":0})
+    if not event or not event_registration_open(event):
+        raise HTTPException(400,"Registration is not open")
+    name=str(data.get("name") or "").strip()
+    email=str(data.get("email") or "").strip().lower()
+    phone=str(data.get("phone") or "").strip()
+    if not name or len(name)>150 or len(email)>254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email) or not re.fullmatch(r"[+0-9 ()-]{7,25}",phone):
+        raise HTTPException(400,"Enter your name, valid email and phone")
+    async with capacity_guard(event_id):
+        info=await capacity_snapshot(event_id)
+        if not info["full"] or not info["waitlist_enabled"]:
+            raise HTTPException(409,"Waiting list is not currently available. Refresh registration.")
+        key=event_token_hash(event_id+"\n"+email)
+        # Same response for existing registrations and repeated waiting-list requests.
+        if await db.event_registrations.find_one({"event_id":event_id,"email":{"$regex":"^"+re.escape(email)+"$","$options":"i"}},{"_id":1}):
+            return {"message":"Request received. If eligible, IDSEA may contact you. No seat or payment is confirmed."}
+        if await db.event_waitlist.count_documents({"event_id":event_id})>=5000:
+            raise HTTPException(503,"Waiting list unavailable; contact IDSEA")
+        await db.event_waitlist.update_one({"_id":key},{"$setOnInsert":{"id":str(uuid.uuid4()),"event_id":event_id,"name":name,"email":email,"phone":phone,"status":"waiting","created_at":now_iso()}},upsert=True)
+    return {"message":"Request received. If eligible, IDSEA may contact you. No seat or payment is confirmed."}
+
+@api_router.put("/admin/events/{event_id}/waiting-list/{entry_id}")
+async def admin_event_waitlist_status(event_id:str,entry_id:str,data:dict,admin=Depends(get_current_admin)):
+    await require_conference_manager(admin,event_id)
+    status=data.get("status")
+    if status not in ("waiting","contacted","closed"):
+        raise HTTPException(400,"Unknown waiting-list status")
+    result=await db.event_waitlist.update_one({"event_id":event_id,"id":entry_id},{"$set":{"status":status,"updated_at":now_iso(),"updated_by":admin.get("username")}})
+    if not result.matched_count:
+        raise HTTPException(404,"Waiting-list entry not found")
+    return {"status":status}
+
+def reconciliation_minor(value):
+    try:
+        amount=Decimal(str(value))
+        if not amount.is_finite() or amount<0:
+            return None
+        return int((amount*100).quantize(Decimal("1"),rounding=ROUND_HALF_UP))
+    except (InvalidOperation,ValueError,TypeError,OverflowError):
+        return None
+
+@api_router.get("/admin/events/{event_id}/reconciliation")
+async def conference_reconciliation(event_id:str,admin=Depends(get_current_admin)):
+    await require_conference_manager(admin,event_id)
+    check_permission(admin,"payments")
+    rows=[]
+    registrations=await db.event_registrations.find({"event_id":event_id},{"_id":0,"id":1,"delegate_id":1,"name":1,"currency":1,"registration_category":1,"payment_status":1,"total_amount":1}).sort("id",1).limit(5001).to_list(5001)
+    if len(registrations)>5000:
+        raise HTTPException(413,"Report exceeds 5000 registrations; request a paginated export")
+    ids=[r["id"] for r in registrations]
+    payments=await db.payments.find({"event_registration_id":{"$in":ids}},{"_id":0,"id":1,"event_registration_id":1,"amount":1,"currency":1,"status":1,"refund_status":1,"utr_number":1,"razorpay_payment_id":1}).limit(20001).to_list(20001)
+    if len(payments)>20000:
+        raise HTTPException(413,"Report exceeds 20000 transactions")
+    grouped={}
+    refs={}
+    for p in payments:
+        grouped.setdefault(p["event_registration_id"],[]).append(p)
+        for field in ("utr_number","razorpay_payment_id"):
+            ref=str(p.get(field) or "").strip().casefold()
+            if ref and p.get("status") in ("paid","verification_pending"):
+                refs.setdefault((field,ref),set()).add(p["id"])
+    for r in registrations:
+        currency=r.get("currency") or ("USD" if r.get("registration_category")=="international" else "INR")
+        expected=reconciliation_minor(r.get("total_amount",0))
+        paid=0
+        flags=[]
+        transactions=grouped.get(r["id"],[])
+        for p in transactions:
+            if p.get("status") not in ("paid","verification_pending"):
+                continue
+            if any(len(refs.get((field,str(p.get(field) or "").strip().casefold()),set()))>1 for field in ("utr_number","razorpay_payment_id")):
+                flags.append("Duplicate reference within event")
+            if p.get("status")!="paid":
+                flags.append("Awaiting verification")
+                continue
+            if p.get("currency")!=currency:
+                flags.append("Currency mismatch")
+                continue
+            if p.get("refund_status"):
+                flags.append("Refund needs review")
+                continue
+            value=reconciliation_minor(p.get("amount"))
+            if value is None:
+                flags.append("Invalid amount")
+            else:
+                paid+=value
+        status=r.get("payment_status")
+        if currency not in ("INR","USD"): flags.append("Unsupported currency")
+        if expected is None: flags.append("Invalid registration amount")
+        elif paid>expected: flags.append("Overpayment")
+        elif paid<expected and (status=="paid" or paid>0): flags.append("Shortfall or missing transaction")
+        if status=="complimentary" and (paid or expected): flags.append("Waiver inconsistency")
+        if expected and paid==expected and status!="paid": flags.append("Registration status mismatch")
+        if status=="paid" and not any(p.get("status")=="paid" for p in transactions): flags.append("Paid status without paid record")
+        rows.append({"id":r["id"],"delegate_id":r.get("delegate_id"),"name":r.get("name"),"currency":currency,"expected":expected/100 if expected is not None else None,"recorded_paid":paid/100,"status":status,"flags":sorted(set(flags))})
+    return {"rows":rows,"flagged":sum(bool(r["flags"]) for r in rows),"total":len(rows),"note":"Internal linked records only. Not bank or gateway settlement verification. No records are changed."}
+
+@api_router.get("/admin/events/{event_id}/delegates/{reg_id}/payment-record/{payment_id}")
+async def conference_payment_record(event_id:str,reg_id:str,payment_id:str,admin=Depends(get_current_admin)):
+    event=await require_conference_manager(admin,event_id)
+    check_permission(admin,"payments")
+    reg=await db.event_registrations.find_one({"event_id":event_id,"id":reg_id},{"_id":0})
+    payment=await db.payments.find_one({"id":payment_id,"event_registration_id":reg_id,"status":"paid"},{"_id":0})
+    if not reg or not payment or payment.get("refund_status") or reconciliation_minor(payment.get("amount")) in (None,0):
+        raise HTTPException(404,"Eligible paid transaction not found")
+    if payment.get("currency") not in ("INR","USD"):
+        raise HTTPException(409,"Review currency before issuing a payment record")
+    buf=io.BytesIO()
+    doc=SimpleDocTemplate(buf,pagesize=A4)
+    styles=getSampleStyleSheet()
+    story=[Paragraph("IDSEA — Recorded Payment Acknowledgement",styles["Title"]),Spacer(1,12)]
+    def safe(v): return html_module.escape(str(v or "")[:500])
+    for label,value in [("Event",event.get("title")),("Delegate",reg.get("name")),("Delegate ID",reg.get("delegate_id") or reg_id),("Payment record",payment_id),("Recorded date",payment.get("created_at")),("Recorded amount",f'{payment["currency"]} {reconciliation_minor(payment["amount"])/100:,.2f}'),("Method",payment.get("payment_method")),("Reference",payment.get("razorpay_payment_id") or payment.get("utr_number") or payment_id)]:
+        story.append(Paragraph("<b>"+label+":</b> "+safe(value),styles["BodyText"]))
+        story.append(Spacer(1,8))
+    story.append(Paragraph("Acknowledges an internal paid transaction record only. Not a GST tax invoice or bank settlement confirmation. Reconciliation may still be required.",styles["BodyText"]))
+    doc.build(story)
+    buf.seek(0)
+    return StreamingResponse(buf,media_type="application/pdf",headers={"Content-Disposition":"attachment; filename=payment-acknowledgement.pdf","Cache-Control":"no-store"})
 
 
 # Register API router LAST so all routes defined above are included.
