@@ -2931,6 +2931,7 @@ async def issue_event_access(event_id,purpose,entity_id):
     import secrets
     from datetime import timedelta
     token=secrets.token_urlsafe(32)
+    await db.event_access_tokens.create_index("expires_at",expireAfterSeconds=0)
     await db.event_access_tokens.insert_one({"_id":event_token_hash(token),"event_id":event_id,"purpose":purpose,"entity_id":entity_id,"expires_at":datetime.now(timezone.utc)+timedelta(hours=1)})
     return token
 
@@ -3113,7 +3114,13 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
         payment_status="pending",
         payment_mode=data.get("payment_mode", "offline"),
     )
-    await db.event_registrations.insert_one(reg.model_dump())
+    await db.event_registrations.create_index("public_registration_key",unique=True,partialFilterExpression={"public_registration_key":{"$type":"string"}},name="unique_public_event_registration")
+    document=reg.model_dump()
+    document["public_registration_key"]=event_token_hash(event_id+"\n"+email)
+    try:
+        await db.event_registrations.insert_one(document)
+    except DuplicateKeyError:
+        raise HTTPException(409,"A registration already exists for this email. Use resume registration.")
 
     # If wants membership, create a pending member application
     if reg.wants_membership and reg.membership_type:
@@ -3953,6 +3960,14 @@ async def submit_utr_payment(data: dict):
     if not utr:
         raise HTTPException(status_code=400, detail="UTR number is required")
 
+    if data.get("event_registration_id") or purpose=="event_registration":
+        if purpose!="event_registration" or not data.get("event_registration_id"):
+            raise HTTPException(400,"Invalid event payment purpose")
+        reg=await db.event_registrations.find_one({"id":data["event_registration_id"]},{"_id":0,"event_id":1,"email":1})
+        if not reg or str(reg.get("email") or "").strip().lower()!=str(data.get("email") or "").strip().lower():
+            raise HTTPException(404,"Registration not found")
+        await require_event_token(data.get("event_access_token"),reg["event_id"],"payment",data["event_registration_id"])
+        data["member_id"]=""
     # Check for duplicate UTR
     existing = await db.payments.find_one({"utr_number": utr}, {"_id": 0})
     if existing:
