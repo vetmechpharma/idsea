@@ -4,7 +4,7 @@ import { CreditCard, QrCode, Building2, Copy, CheckCircle, Loader2, AlertCircle 
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
-export default function PaymentPage({ amount, name, email, phone, purpose, memberId, eventRegistrationId, membershipType, onSuccess, onCancel, onSubmitApplication, currency = 'INR', isInternational = false, manualInrAmount }) {
+export default function PaymentPage({ amount, name, email, phone, purpose, memberId, eventRegistrationId, membershipType, onSuccess, onCancel, onSubmitApplication, currency = 'INR', isInternational = false, manualInrAmount, eventAccessToken }) {
   const [paySettings, setPaySettings] = useState(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState('');
@@ -65,7 +65,7 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
       }
       const res = await axios.post(`${API}/payments/create-order`, {
         amount, currency: currency || 'INR', member_id: actualMemberId || '', member_name: name, member_email: email,
-        membership_type: membershipType || '', event_registration_id: eventRegistrationId || '', purpose: purpose || 'membership'
+        membership_type: membershipType || '', event_registration_id: eventRegistrationId || '', event_access_token: eventAccessToken || '', purpose: purpose || 'membership'
       });
       const { payment_id, razorpay_order_id, key_id } = res.data;
       if (!razorpay_order_id) { setError('Razorpay not configured. Please contact IDSEA for payment assistance.'); setRzpLoading(false); return; }
@@ -126,7 +126,7 @@ export default function PaymentPage({ amount, name, email, phone, purpose, membe
       const r = await axios.post(`${API}/payments/submit-utr`, {
         utr_number: utrNumber.trim(), payment_method: method, amount: manualAmount, currency: 'INR',
         name, email, member_id: actualMemberId || '', membership_type: membershipType || '',
-        event_registration_id: eventRegistrationId || '', purpose: purpose || 'membership'
+        event_registration_id: eventRegistrationId || '', event_access_token: eventAccessToken || '', purpose: purpose || 'membership'
       });
       onSuccess?.(r.data?.status === 'paid' ? 'razorpay' : method);
     } catch (e) { setError(e.response?.data?.detail || 'Submission failed'); }
