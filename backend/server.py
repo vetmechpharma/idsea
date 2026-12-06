@@ -1615,7 +1615,7 @@ REGISTRATION_FIELD_TYPES = ("text", "textarea", "select", "checkbox", "date", "n
 def validate_registration_master(master):
     if master is None:
         return
-    if not isinstance(master,dict) or set(master)-{"categories","fields"}:
+    if not isinstance(master,dict) or set(master)-{"categories","fields","member_plans"}:
         raise HTTPException(400,"Invalid registration master")
     categories=master.get("categories",{})
     if not isinstance(categories,dict) or set(categories)-set(REGISTRATION_CATEGORY_KEYS):
@@ -1623,6 +1623,9 @@ def validate_registration_master(master):
     for key,category in categories.items():
         if not isinstance(category,dict) or set(category)-{"label","enabled"} or not isinstance(category.get("label",""),str) or len(category.get("label",""))>120 or type(category.get("enabled",True)) is not bool:
             raise HTTPException(400,"Invalid category settings")
+    member_plans=master.get("member_plans",{})
+    if not isinstance(member_plans,dict) or len(member_plans)>500 or any(not isinstance(k,str) or not isinstance(v,dict) or set(v)-{"enabled"} or type(v.get("enabled",True)) is not bool for k,v in member_plans.items()):
+        raise HTTPException(400,"Invalid membership plan settings")
     fields=master.get("fields",[])
     if not isinstance(fields,list) or len(fields)>30:
         raise HTTPException(400,"Maximum 30 custom fields")
@@ -2778,15 +2781,10 @@ async def get_event_registration_info(event_id: str):
         raise HTTPException(status_code=404, detail="Event not found")
     if not event_registration_open(event):
         raise HTTPException(status_code=400, detail="Registration not enabled for this event")
-    # Get membership plans from DB
-    plans = await db.membership_plans.find({}, {"_id": 0}).to_list(100)
-    if not plans:
-        plans = [
-            {"key": "academic", "label": "Academic", "fee_inr": 3100, "fee_usd": 50, "enabled": True},
-            {"key": "entrepreneur", "label": "Entrepreneur", "fee_inr": 5100, "fee_usd": 75, "enabled": True},
-            {"key": "corporate", "label": "Corporate", "fee_inr": 25100, "fee_usd": 300, "enabled": True},
-            {"key": "international", "label": "International Delegates", "fee_inr": 0, "fee_usd": 100, "enabled": True},
-        ]
+    # Use the shared membership catalogue, including newly created plans.
+    plans = await public_get_membership_plans()
+    member_settings = (event.get("registration_master") or {}).get("member_plans",{})
+    eligible_plans = [{"key":p["key"],"label":p.get("label") or p["key"]} for p in plans if member_settings.get(p["key"],{}).get("enabled") is not False]
     return {
         "id": event["id"],
         "title": event["title"],
@@ -2801,6 +2799,7 @@ async def get_event_registration_info(event_id: str):
         "accommodation": event.get("accommodation", {}),
         "allow_membership_registration": event.get("allow_membership_registration", False),
         "membership_plans": plans,
+        "event_member_plans": eligible_plans,
         "additional_person_fee": event.get("additional_person_fee", 0),
         "additional_person_fee_usd": event.get("additional_person_fee_usd", 0),
         "registration_addons": event.get("registration_addons", []),
@@ -2833,6 +2832,26 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
     email = str(data.get("email") or "").strip().lower()
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email) or not str(data.get("name") or "").strip() or not str(data.get("phone") or "").strip():
         raise HTTPException(400,"Name, valid email and phone are required")
+    if data.get("registration_category") == "member":
+        # Resolve actual membership type from the stored member, never a supplied category.
+        mid = str(data.get("member_id") or "").strip()
+        if not mid:
+            raise HTTPException(400,"Membership ID required")
+        member = await db.members.find_one({"membership_id":mid,"status":"approved"},{"_id":0,"membership_type":1,"email":1,"phone":1,"membership_id":1})
+        if not member or str(member.get("email") or "").strip().lower()!=email or re.sub(r"\D","",str(member.get("phone") or ""))!=re.sub(r"\D","",str(data.get("phone") or "")):
+            raise HTTPException(400,"Membership details do not match the approved record")
+        plan_key=member.get("membership_type")
+        plans=await public_get_membership_plans()
+        settings=(event.get("registration_master") or {}).get("member_plans",{})
+        if not any(p.get("key")==plan_key for p in plans) or settings.get(plan_key,{}).get("enabled") is False:
+            raise HTTPException(400,"Your membership plan is not available for this event")
+        data["is_member"]=True
+        data["member_category"]=plan_key
+        data["member_id"]=member["membership_id"]
+    else:
+        data["is_member"]=False
+        data["member_category"]=""
+        data["member_id"]=""
     # Never disclose another registration to an unauthenticated caller.
     if email:
         import re as _re
