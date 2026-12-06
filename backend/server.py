@@ -1292,7 +1292,7 @@ async def admin_create_user(data: dict, admin=Depends(get_current_admin)):
     permissions = data.get("permissions", [])
     if not email or not password or not username:
         raise HTTPException(400, "Email, username and password required")
-    if role not in ("super_admin", "admin", "event_manager"):
+    if role not in ("super_admin", "admin", "event_manager", "conference_staff"):
         raise HTTPException(400, "Invalid role")
     existing = await db.admins.find_one({"email": email})
     if existing:
@@ -1318,7 +1318,7 @@ async def admin_update_user(user_id: str, data: dict, admin=Depends(get_current_
         update["username"] = data["username"]
     if "email" in data and data["email"]:
         update["email"] = data["email"].strip().lower()
-    if "role" in data and data["role"] in ("super_admin", "admin", "event_manager"):
+    if "role" in data and data["role"] in ("super_admin", "admin", "event_manager", "conference_staff"):
         update["role"] = data["role"]
     if "permissions" in data:
         update["permissions"] = data["permissions"]
@@ -2491,9 +2491,9 @@ async def conference_assign_staff(event_id: str, data: dict, admin=Depends(get_c
     ids = list(set(ids))
     if await db.admins.count_documents({"id":{"$in":ids},"role":"conference_staff"}) != len(ids):
         raise HTTPException(400,"Only conference staff accounts can be assigned")
-    config = dict(event.get("conference_config") or {})
-    config["assigned_admin_ids"] = ids
-    await db.events.update_one({"id":event_id},{"$set":{"conference_config":config}})
+    if event.get("conference_config") is None:
+        await db.events.update_one({"id":event_id,"conference_config":None},{"$set":{"conference_config":{}}})
+    await db.events.update_one({"id":event_id},{"$set":{"conference_config.assigned_admin_ids":ids}})
     return {"message":"Staff assignments saved"}
 
 @api_router.post("/admin/events/{event_id}/duplicate")
@@ -2539,6 +2539,8 @@ async def admin_get_events(admin=Depends(get_current_admin)):
 async def admin_create_event(data: EventCreate, background_tasks: BackgroundTasks, admin=Depends(get_current_admin)):
     check_permission(admin, "events")
     payload = data.model_dump()
+    if payload.get("conference_config"):
+        payload["conference_config"].pop("assigned_admin_ids",None)
     await validate_event_config_write(payload)
     event = Event(**payload)
     try:
@@ -2566,7 +2568,7 @@ async def close_event(event_id: str, background_tasks: BackgroundTasks, admin=De
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
-    await db.events.update_one({"id": event_id}, {"$set": {"status": "completed", "updated_at": now_iso()}})
+    await db.events.update_one({"id": event_id}, {"$set": {"status": "completed", "registration_enabled":False,"updated_at": now_iso()},"$push":{"lifecycle_history":{"from":event.get("status"),"to":"completed","by":admin.get("username"),"at":now_iso()}}})
     return {"message": "Event closed. Certificates must be issued separately."}
 
 
@@ -2597,7 +2599,8 @@ async def admin_update_event(event_id: str, data: EventCreate, admin=Depends(get
 @api_router.delete("/admin/events/{event_id}")
 async def admin_delete_event(event_id: str, admin=Depends(get_current_admin)):
     check_permission(admin, "events")
-    result = await db.events.update_one({"id": event_id}, {"$set": {"status": "archived", "is_visible": False, "registration_enabled": False}})
+    event = await require_event_access(admin,event_id)
+    result = await db.events.update_one({"id": event_id}, {"$set": {"status": "archived", "is_visible": False, "registration_enabled": False},"$push":{"lifecycle_history":{"from":event.get("status"),"to":"archived","by":admin.get("username"),"at":now_iso()}}})
     if not result.matched_count:
         raise HTTPException(404, "Event not found")
     return {"message": "Event archived"}
