@@ -2608,9 +2608,13 @@ async def conference_dashboard(event_id: str, admin=Depends(get_current_admin)):
     paid = await db.event_registrations.count_documents({**query, "payment_status": "paid"})
     categories = await db.event_registrations.aggregate([{"$match": query},{"$group":{"_id":"$registration_category","count":{"$sum":1}}}]).to_list(None)
     currencies = await db.event_registrations.aggregate([{"$match":query},{"$lookup":{"from":"payments","localField":"id","foreignField":"event_registration_id","as":"payments"}},{"$unwind":"$payments"},{"$match":{"payments.status":"paid"}},{"$group":{"_id":"$payments.currency","amount":{"$sum":"$payments.amount"}}}]).to_list(None)
+    member_plan_counts=await db.event_registrations.aggregate([{"$match":{**query,"is_member":True,"member_category":{"$exists":True,"$nin":["",None]}}},{"$group":{"_id":"$member_category","count":{"$sum":1}}}]).to_list(None)
+    plan_labels={p["key"]:p.get("label") or p["key"] for p in await db.membership_plans.find({},{"_id":0,"key":1,"label":1}).to_list(None) if p.get("key")}
+    for row in member_plan_counts:
+        row["label"]=plan_labels.get(row["_id"],row["_id"])
     trend = await db.event_registrations.aggregate([{"$match":{**query,"created_at":{"$type":"string"}}},{"$group":{"_id":{"$substrBytes":["$created_at",0,10]},"count":{"$sum":1}}},{"$sort":{"_id":-1}},{"$limit":90}]).to_list(90)
     permissions = (event.get("conference_config") or {}).get("staff_permissions",{}).get(admin["id"],["view","preview","registrations","export"]) if admin.get("role")=="conference_staff" else ["view","preview","registrations","export"]
-    return {"trend":list(reversed(trend)),"permissions":permissions,"event":public_event_payload(event),"registration_count":registrations,"paid_count":paid,
+    return {"member_plan_counts":member_plan_counts,"trend":list(reversed(trend)),"permissions":permissions,"event":public_event_payload(event),"registration_count":registrations,"paid_count":paid,
         "not_paid_count":registrations-paid,"categories":categories,"payment_totals":currencies,
         "accommodation_count":await db.event_registrations.count_documents({**query,"accommodation_choice":{"$exists":True,"$nin":["","none",None]}}),
         "sponsor_count":await db.sponsors.count_documents(query),
