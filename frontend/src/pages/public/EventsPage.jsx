@@ -7,7 +7,7 @@ import { Calendar, MapPin, IndianRupee, ArrowRight, Download, ExternalLink } fro
 import SEOHead from '../../components/SEOHead';
 import { API } from '../../contexts/AuthContext';
 
-const STATUS_COLORS = { upcoming: '#1e7a4d', ongoing: '#d97706', completed: '#6b7280' };
+const STATUS_COLORS = { upcoming: '#1e7a4d', ongoing: '#d97706', completed: '#6b7280', past: '#6b7280', postponed: '#b45309', cancelled: '#b91c1c' };
 
 export default function EventsPage() {
   const [events, setEvents] = useState([]);
@@ -20,7 +20,7 @@ export default function EventsPage() {
     axios.get(`${API}/public/page-content/events`).then(r => setPc(r.data)).catch(() => {});
   }, []);
 
-  const filtered = filter === 'all' ? events : events.filter(e => e.status === filter);
+  const filtered = filter === 'all' ? events : events.filter(e => e.status === filter || (filter === 'completed' && e.status === 'past'));
 
   return (
     <div style={{ background: '#f8fafc' }}>
@@ -34,7 +34,7 @@ export default function EventsPage() {
 
         <div style={{ background: 'white', padding: '16px 24px', boxShadow: '0 2px 6px rgba(0,0,0,0.05)' }}>
           <div style={{ maxWidth: '1280px', margin: '0 auto', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            {['all', 'upcoming', 'ongoing', 'completed'].map(s => (
+            {['all', 'upcoming', 'ongoing', 'completed', 'postponed', 'cancelled'].map(s => (
               <button key={s} onClick={() => setFilter(s)} data-testid={`events-filter-${s}`} style={{
                 padding: '7px 16px', borderRadius: '20px', border: 'none', cursor: 'pointer', fontSize: '13px',
                 fontFamily: 'Poppins, sans-serif', fontWeight: 500, transition: 'all 0.2s ease',
@@ -74,7 +74,7 @@ export default function EventsPage() {
                         {event.status?.toUpperCase()}
                       </span>
                     </div>
-                    <Link to={`/events/${event.id}`} style={{ textDecoration: 'none' }}>
+                    <Link to={`/events/${event.conference_config?.slug || event.id}`} style={{ textDecoration: 'none' }}>
                       <h3 style={{ fontFamily: 'Poppins, sans-serif', fontSize: '18px', fontWeight: 700, color: '#111827', marginBottom: '12px', lineHeight: 1.4, transition: 'color 0.2s' }}
                         onMouseEnter={e => e.currentTarget.style.color = '#1e7a4d'} onMouseLeave={e => e.currentTarget.style.color = '#111827'}>{event.title}</h3>
                     </Link>
@@ -102,7 +102,7 @@ export default function EventsPage() {
                     </div>
                     {event.description && <p style={{ color: '#6b7280', fontSize: '14px', lineHeight: 1.6, margin: '0 0 16px', fontFamily: 'Inter, sans-serif' }}>{event.description}</p>}
                     <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap', marginTop: '16px' }}>
-                      <Link to={`/events/${event.id}`} data-testid="event-view-btn" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '10px 18px', borderRadius: '8px', background: '#0c3c60', color: 'white', fontSize: '13px', fontFamily: 'Poppins, sans-serif', fontWeight: 600, textDecoration: 'none' }}>
+                      <Link to={`/events/${event.conference_config?.slug || event.id}`} data-testid="event-view-btn" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '10px 18px', borderRadius: '8px', background: '#0c3c60', color: 'white', fontSize: '13px', fontFamily: 'Poppins, sans-serif', fontWeight: 600, textDecoration: 'none' }}>
                         View Details <ArrowRight size={14} />
                       </Link>
                       {event.registration_enabled && event.status !== 'completed' && (
