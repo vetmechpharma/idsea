@@ -3726,9 +3726,29 @@ async def validate_membership_payment(member_id, membership_type, currency, amou
     return expected
 
 
+async def validate_event_payment(registration_id,email,currency,amount):
+    if not registration_id:
+        raise HTTPException(400,"Save your event registration before paying")
+    registration=await db.event_registrations.find_one({"id":registration_id},{"_id":0})
+    if not registration or str(registration.get("email") or "").strip().lower()!=str(email or "").strip().lower():
+        raise HTTPException(404,"Registration not found")
+    if registration.get("payment_status") in ("paid","verification_pending","refunded"):
+        raise HTTPException(409,"Registration payment is already processed or awaiting verification")
+    expected_currency=registration.get("currency") or ("USD" if registration.get("registration_category")=="international" else "INR")
+    expected=event_fee_value(registration.get("total_amount",0))
+    if currency!=expected_currency or expected<=0 or event_fee_value(amount)!=expected:
+        raise HTTPException(400,"Amount or currency does not match the saved registration")
+    return expected
+
 @api_router.post("/payments/create-order")
 async def create_payment_order(data: PaymentOrder):
-    if data.purpose == "membership" and not data.event_registration_id:
+    if data.event_registration_id or data.purpose=="event_registration":
+        if data.purpose!="event_registration":
+            raise HTTPException(400,"Invalid event payment purpose")
+        data.amount=await validate_event_payment(data.event_registration_id,data.member_email,data.currency,data.amount)
+        # Event payment must never update an unrelated membership record.
+        data.member_id=""
+    elif data.purpose == "membership":
         data.amount = await validate_membership_payment(data.member_id, data.membership_type, data.currency, data.amount)
     payment = Payment(
         member_id=data.member_id,
@@ -3856,7 +3876,12 @@ async def submit_utr_payment(data: dict):
         raise HTTPException(400, "Invalid manual payment method")
     if data.get("currency", "INR") != "INR":
         raise HTTPException(400, "UPI and domestic bank transfer require INR")
-    if purpose == "membership" and not data.get("event_registration_id"):
+    if data.get("event_registration_id") or purpose=="event_registration":
+        if purpose!="event_registration":
+            raise HTTPException(400,"Invalid event payment purpose")
+        amount=await validate_event_payment(data.get("event_registration_id"),data.get("email"),"INR",amount)
+        data["member_id"]=""
+    elif purpose == "membership":
         amount = await validate_membership_payment(data.get("member_id"), data.get("membership_type"), "INR", amount)
 
     payment = Payment(
