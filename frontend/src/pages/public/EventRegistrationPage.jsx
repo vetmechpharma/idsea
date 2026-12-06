@@ -248,7 +248,7 @@ export default function EventRegistrationPage() {
     if (!form.name || !form.email || !form.phone || !customComplete) return;
     // Prevent duplicate submission if registration already created
     if (regResult) {
-      if (totalAmount > 0) setStep(5);
+      if (regResult.total_amount > 0) setStep(5);
       else setSubmitted(true);
       return;
     }
@@ -363,7 +363,7 @@ export default function EventRegistrationPage() {
                 <span style={{ color: '#0c3c60', fontWeight: 700, fontSize: '16px' }}>Total: {currSym}{regResult?.total_amount}</span>
               </div>
               <div><span style={{ color: '#6b7280' }}>Payment:</span>{' '}
-                {regResult?.payment_status === 'paid'
+                {regResult?.payment_status === 'complimentary' ? <span style={{color:'#15803d',fontWeight:600}}>No payment required</span> : regResult?.payment_status === 'paid'
                   ? <span style={{ color: '#1e7a4d', fontWeight: 600 }}>Paid</span>
                   : regResult?.payment_status === 'verification_pending'
                     ? <span style={{ color: '#d97706', fontWeight: 600 }}>Verification Pending</span>
