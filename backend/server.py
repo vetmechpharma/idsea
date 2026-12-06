@@ -281,6 +281,9 @@ class EventRegistration(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     event_id: str
     custom_responses: List[dict] = Field(default_factory=list)
+    currency: Optional[str] = None
+    registration_category_label: Optional[str] = ""
+    fee_tier_name: Optional[str] = ""
     is_member: bool = False
     member_id: Optional[str] = ""
     member_category: Optional[str] = ""
@@ -1643,10 +1646,10 @@ def validate_registration_master(master):
     if not isinstance(master,dict) or set(master)-{"categories","fields","member_plans"}:
         raise HTTPException(400,"Invalid registration master")
     categories=master.get("categories",{})
-    if not isinstance(categories,dict) or set(categories)-set(REGISTRATION_CATEGORY_KEYS):
+    if not isinstance(categories,dict) or len(categories)>50 or any(k not in REGISTRATION_CATEGORY_KEYS and not re.fullmatch(r"custom_[a-z0-9_]{1,32}",k) for k in categories):
         raise HTTPException(400,"Invalid registration categories")
     for key,category in categories.items():
-        if not isinstance(category,dict) or set(category)-{"label","enabled"} or not isinstance(category.get("label",""),str) or len(category.get("label",""))>120 or type(category.get("enabled",True)) is not bool:
+        if not isinstance(category,dict) or set(category)-{"label","enabled","description"} or not isinstance(category.get("label",""),str) or len(category.get("label",""))>120 or type(category.get("enabled",True)) is not bool:
             raise HTTPException(400,"Invalid category settings")
     member_plans=master.get("member_plans",{})
     if not isinstance(member_plans,dict) or len(member_plans)>500 or any(not isinstance(k,str) or not isinstance(v,dict) or set(v)-{"enabled"} or type(v.get("enabled",True)) is not bool for k,v in member_plans.items()):
@@ -1672,7 +1675,7 @@ def registration_custom_responses(event, data):
     master=event.get("registration_master") or {}
     validate_registration_master(master)
     category=data.get("registration_category","")
-    if master and (category not in REGISTRATION_CATEGORY_KEYS or master.get("categories",{}).get(category,{}).get("enabled") is False):
+    if (category not in REGISTRATION_CATEGORY_KEYS and category not in master.get("categories",{})) or master.get("categories",{}).get(category,{}).get("enabled") is False:
         raise HTTPException(400,"Registration category unavailable")
     answers=data.get("custom_answers",{})
     if not isinstance(answers,dict):
@@ -1706,6 +1709,87 @@ def registration_custom_responses(event, data):
                     raise HTTPException(400,"Invalid number for "+field["label"])
         responses.append({"key":field["key"],"label":field["label"],"value":value})
     return responses
+
+def event_current_fee_tier(event):
+    from datetime import timedelta
+    today=(datetime.now(timezone.utc)+timedelta(hours=5,minutes=30)).date().isoformat()
+    tiers=sorted(event.get("fee_tiers") or [],key=lambda t:t.get("deadline") or "")
+    return next((t for t in tiers if t.get("deadline") and today<=t["deadline"]),tiers[-1] if tiers else None)
+
+def event_fee_key(category,member_plan):
+    return "member_plan_"+member_plan if category=="member" and member_plan else category
+
+def event_fee_value(value):
+    import math
+    try:
+        amount=float(value)
+        if not math.isfinite(amount) or amount<0 or amount>100000000:
+            raise ValueError()
+        return round(amount,2)
+    except (ValueError,TypeError,OverflowError):
+        raise HTTPException(400,"Invalid configured event fee")
+
+async def calculate_event_registration_price(event,data):
+    category=data["registration_category"]
+    plan_key=data.get("member_category") or ""
+    fee_key=event_fee_key(category,plan_key)
+    currency="USD" if category=="international" else "INR"
+    tier=event_current_fee_tier(event)
+    fees=(tier or {}).get("fees") or {}
+    if category.startswith("custom_") and fee_key not in fees:
+        raise HTTPException(400,"Registration fee has not been configured for this category")
+    registration_fee=event_fee_value(fees.get(fee_key,fees.get(category,event.get("registration_fee",0) if not tier else 0)))
+    accom=event.get("accommodation") or {}
+    choice=data.get("accommodation_choice") or "none"
+    if not accom.get("enabled"):
+        choice="none"
+    if choice not in ("none","self","default","premium_hotel"):
+        raise HTTPException(400,"Invalid accommodation selection")
+    accommodation_fee=hotel_tax_percent=hotel_base_amount=hotel_tax_amount=0
+    if choice=="default":
+        free=accom.get("free_categories") or []
+        if fee_key not in free and category not in free:
+            prices=(tier or {}).get("accommodation_fees") or {}
+            accommodation_fee=event_fee_value(prices.get(fee_key,prices.get(category,0)))
+    elif choice=="premium_hotel":
+        hotel=next((h for h in event.get("premium_hotels",[]) if h.get("name")==data.get("hotel_name")),None)
+        room=next((r for r in (hotel or {}).get("room_types",[]) if r.get("type")==data.get("hotel_room_type")),None)
+        if not room:
+            raise HTTPException(400,"Selected hotel or room is unavailable")
+        hotel_base_amount=event_fee_value(room.get("price_usd" if currency=="USD" else "price",0))
+        hotel_tax_percent=event_fee_value(hotel.get("tax_percent",0))
+        import math
+        hotel_tax_amount=math.floor(hotel_base_amount*hotel_tax_percent/100+0.5)
+        accommodation_fee=hotel_base_amount+hotel_tax_amount
+    persons=data.get("additional_persons") or []
+    if not isinstance(persons,list) or len(persons)>50 or any(not isinstance(p,dict) for p in persons):
+        raise HTTPException(400,"Invalid additional persons")
+    persons=[p for p in persons if str(p.get("name") or "").strip()] if choice in ("default","premium_hotel") else []
+    person_fee=len(persons)*event_fee_value(event.get("additional_person_fee_usd" if currency=="USD" else "additional_person_fee",0))
+    addons=data.get("selected_addons") or []
+    if not isinstance(addons,list) or any(not isinstance(a,str) for a in addons):
+        raise HTTPException(400,"Invalid add-ons")
+    addons=list(dict.fromkeys(addons))
+    addon_catalogue={a.get("name"):a for a in event.get("registration_addons",[])}
+    if any(a not in addon_catalogue for a in addons):
+        raise HTTPException(400,"Selected add-on is unavailable")
+    addon_fee=sum(event_fee_value(addon_catalogue[a].get("fee_usd" if currency=="USD" else "fee_inr",0)) for a in addons)
+    membership_fee=0
+    wants_membership=bool(data.get("wants_membership")) and category!="member"
+    if wants_membership:
+        if not event.get("allow_membership_registration"):
+            raise HTTPException(400,"Membership add-on is not available")
+        plans=await public_get_membership_plans()
+        plan=next((p for p in plans if p.get("key")==data.get("membership_type")),None)
+        if not plan:
+            raise HTTPException(400,"Selected membership plan is unavailable")
+        membership_fee=event_fee_value(plan.get("fee_usd" if currency=="USD" else "fee_inr",0))
+        if membership_fee<=0:
+            raise HTTPException(400,"Membership fee is unavailable in this currency")
+    total=round(registration_fee+accommodation_fee+person_fee+addon_fee+membership_fee,2)
+    data.update({"currency":currency,"registration_fee":registration_fee,"accommodation_choice":choice,"accommodation_fee":accommodation_fee,"hotel_tax_percent":hotel_tax_percent,"hotel_base_amount":hotel_base_amount,"hotel_tax_amount":hotel_tax_amount,"additional_persons":persons,"additional_persons_fee":person_fee,"selected_addons":addons,"addon_fee":addon_fee,"wants_membership":wants_membership,"membership_type":data.get("membership_type","") if wants_membership else "","membership_fee":membership_fee,"total_amount":total,"fee_tier_name":(tier or {}).get("name","")})
+    data["registration_category_label"]=(event.get("registration_master") or {}).get("categories",{}).get(category,{}).get("label") or category.replace("_"," ").title()
+    return data
 
 async def validate_event_config_write(data, event_id=None):
     validate_registration_master(data.get("registration_master"))
@@ -2825,6 +2909,8 @@ async def get_event_registration_info(event_id: str):
         "image_url": event.get("image_url", ""),
         "fee_tiers": event.get("fee_tiers", []),
         "registration_master": event.get("registration_master") or {},
+        "current_fee_tier":event_current_fee_tier(event),
+        "registration_fee":event.get("registration_fee",0),
         "accommodation": event.get("accommodation", {}),
         "allow_membership_registration": event.get("allow_membership_registration", False),
         "membership_plans": plans,
@@ -2881,6 +2967,7 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
         data["is_member"]=False
         data["member_category"]=""
         data["member_id"]=""
+    data=await calculate_event_registration_price(event,data)
     # Never disclose another registration to an unauthenticated caller.
     if email:
         import re as _re
@@ -2895,6 +2982,9 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
     reg = EventRegistration(
         event_id=event_id,
         custom_responses=responses,
+        currency=data["currency"],
+        registration_category_label=data["registration_category_label"],
+        fee_tier_name=data["fee_tier_name"],
         is_member=data.get("is_member", False),
         member_id=data.get("member_id", ""),
         member_category=data.get("member_category", ""),
