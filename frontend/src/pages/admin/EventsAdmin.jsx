@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { Plus, Edit3, Trash2, Save, X, Calendar, MapPin, Eye, EyeOff, ChevronDown, ChevronUp, Hotel, Users, Upload, Image, FileText, ExternalLink, ClipboardList } from 'lucide-react';
 import ReactQuill from 'react-quill-new';
 import ConferenceConfig from '../../components/admin/ConferenceConfig';
+import { useAuth } from '../../contexts/AuthContext';
 import 'react-quill-new/dist/quill.snow.css';
 
 // Register Google Fonts in Quill
@@ -27,6 +28,8 @@ const FEE_CATEGORIES = [
 ];
 
 export default function EventsAdmin() {
+  const {admin}=useAuth();
+  const restricted=admin?.role==='conference_staff';
   const [events, setEvents] = useState([]);
   const [showModal, setShowModal] = useState(false);
   const [editEvent, setEditEvent] = useState(null);
@@ -188,7 +191,7 @@ export default function EventsAdmin() {
     <div data-testid="events-admin" style={{ maxWidth: '1100px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
         <h1 style={{ fontFamily: 'Poppins', fontSize: '24px', fontWeight: 700, color: '#0c3c60' }}>Events</h1>
-        <button onClick={() => { setEditEvent(null); setForm(initForm); setActiveSection('basic'); setShowModal(true); }} className="btn-primary" data-testid="create-event-btn"><Plus size={16} /> Create Event</button>
+        {!restricted && <button onClick={() => { setEditEvent(null); setForm(initForm); setActiveSection('basic'); setShowModal(true); }} className="btn-primary" data-testid="create-event-btn"><Plus size={16} /> Create Event</button>}
       </div>
 
       {/* Event List */}
@@ -222,7 +225,8 @@ export default function EventsAdmin() {
               </div>
             </div>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-              <button onClick={async () => { try { await axios.put(`${API}/admin/events/${e.id}`, { ...e, is_visible: e.is_visible === false ? true : false }, {headers}); fetchEvents(); } catch(err) { alert(err.response?.data?.detail || 'Visibility update failed'); } }} style={{ background: e.is_visible !== false ? '#fee2e2' : '#d1fae5', color: e.is_visible !== false ? '#991b1b' : '#065f46', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: 600, fontFamily: 'Poppins' }} data-testid={`toggle-visibility-${e.id}`}>
+              <Link to={`/admin/events/${e.id}/dashboard`} className="btn-primary">Manage Event</Link>
+              {!restricted && <>              <button onClick={async () => { try { await axios.put(`${API}/admin/events/${e.id}`, { ...e, is_visible: e.is_visible === false ? true : false }, {headers}); fetchEvents(); } catch(err) { alert(err.response?.data?.detail || 'Visibility update failed'); } }} style={{ background: e.is_visible !== false ? '#fee2e2' : '#d1fae5', color: e.is_visible !== false ? '#991b1b' : '#065f46', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: 600, fontFamily: 'Poppins' }} data-testid={`toggle-visibility-${e.id}`}>
                 {e.is_visible !== false ? 'Hide' : 'Show'}
               </button>
               <Link to={`/admin/events/${e.id}/details`} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#f0f9ff', color: '#0369a1', border: '1px solid #bae6fd', padding: '6px 12px', borderRadius: '6px', fontSize: '12px', fontWeight: 600, fontFamily: 'Poppins', textDecoration: 'none', cursor: 'pointer' }} data-testid={`edit-details-${e.id}`}>
@@ -237,6 +241,7 @@ export default function EventsAdmin() {
               <button className="btn-secondary" onClick={()=>duplicateEvent(e)}>Duplicate settings</button>
               <button onClick={() => openEdit(e)} className="btn-secondary" data-testid={`edit-event-${e.id}`}><Edit3 size={14} /> Edit</button>
               <button onClick={() => deleteEvent(e.id)} style={{ background: '#fee2e2', color: '#991b1b', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontSize: '13px' }}><Trash2 size={14} /></button>
+</>}
             </div>
           </div>
         ))}
