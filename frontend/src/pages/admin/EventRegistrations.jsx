@@ -18,6 +18,7 @@ const ACCOM_MAP = {
   free: { label: 'Free', color: '#1e7a4d' }, hotel: { label: 'Premium Hotel', color: '#7c3aed' },
 };
 const PAY_MAP = {
+  complimentary: {label:'Complimentary',color:'#7c3aed',bg:'#ede9fe'},
   paid: { label: 'Paid', color: '#1e7a4d', bg: '#d1fae5' }, pending: { label: 'Pending', color: '#d97706', bg: '#fef3c7' },
   verification_pending: { label: 'Verifying', color: '#2563eb', bg: '#dbeafe' }, rejected: { label: 'Rejected', color: '#dc2626', bg: '#fee2e2' },
   refunded: { label: 'Refunded', color: '#6b7280', bg: '#f1f5f9' },
@@ -241,6 +242,7 @@ export default function EventRegistrations() {
         {[
           { label: 'Total', value: stats.total, color: '#0c3c60', bg: '#f0f9ff' },
           { label: 'Paid', value: stats.paid, color: '#1e7a4d', bg: '#f0fdf4' },
+          { label: 'Complimentary', value: regs.filter(r=>r.payment_status==='complimentary').length, color:'#7c3aed',bg:'#faf5ff' },
           { label: 'Pending', value: stats.pending, color: '#d97706', bg: '#fffbeb' },
           { label: 'Revenue INR', value: `₹${stats.totalRevenue.toLocaleString('en-IN')}`, color: '#0c3c60', bg: '#f0f9ff' },
           { label: 'Revenue USD', value: `${stats.usdRevenue.toLocaleString('en-US')}`, color: '#0c3c60', bg: '#f0f9ff' },
@@ -280,7 +282,7 @@ export default function EventRegistrations() {
             <select value={filterMemberPlan} onChange={e=>setFilterMemberPlan(e.target.value)} className="form-select" aria-label="Membership plan"><option value="">All Membership Plans</option>{planKeys.map(key=><option key={key} value={key}>{planLabel(key)}</option>)}</select>
             <select value={filterPayment} onChange={e => setFilterPayment(e.target.value)} className="form-select" style={{ height: '36px', fontSize: '12px', minWidth: '120px' }} data-testid="filter-payment">
               <option value="">All Payments</option>
-              <option value="paid">Paid</option><option value="pending">Pending</option><option value="verification_pending">Verifying</option>
+              <option value="paid">Paid</option><option value="pending">Pending</option><option value="verification_pending">Verifying</option><option value="complimentary">Complimentary</option>
             </select>
             <select value={filterAccom} onChange={e => setFilterAccom(e.target.value)} className="form-select" style={{ height: '36px', fontSize: '12px', minWidth: '140px' }} data-testid="filter-accom">
               <option value="">All Accommodation</option>
