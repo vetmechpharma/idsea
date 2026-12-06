@@ -3494,7 +3494,12 @@ async def admin_update_registration(reg_id: str, data: dict, admin=Depends(get_c
                 val = bool(val)
             update[f] = val
     if update:
-        await db.event_registrations.update_one({"id": reg_id}, {"$set": update})
+        async with capacity_guard(reg["event_id"]):
+            latest=await db.event_registrations.find_one({"id":reg_id},{"_id":0})
+            if not latest: raise HTTPException(404,"Registration not found")
+            if latest.get("payment_status")=="complimentary": raise HTTPException(409,"Use dedicated waiver workflow")
+            await enforce_capacity_buckets(reg["event_id"],{**latest,**update},reg_id,latest)
+            await db.event_registrations.update_one({"id": reg_id}, {"$set": update})
     return {"message": "Registration updated"}
 
 
@@ -7730,11 +7735,44 @@ async def capacity_snapshot(event_id):
     return {"limit":limit,"used":count,"available":max(0,limit-count) if limit else None,
             "full":bool(limit and count>=limit),"waitlist_enabled":bool(config.get("waitlist_enabled",False))}
 
+def capacity_bucket_query(event_id, kind, key):
+    q={"event_id":event_id}
+    if kind=="category_limits":
+        q["registration_category"]=key
+    else:
+        q.update({"registration_category":"member","member_category":key})
+    return q
+
+async def enforce_capacity_buckets(event_id, document, exclude_id=None, previous=None):
+    config=await db.event_capacity.find_one({"_id":event_id}) or {}
+    for kind,key in (("category_limits",document.get("registration_category")),
+                     ("member_plan_limits",document.get("member_category") if document.get("registration_category")=="member" else None)):
+        if not key:
+            continue
+        if previous is not None:
+            old_key=previous.get("registration_category") if kind=="category_limits" else (previous.get("member_category") if previous.get("registration_category")=="member" else None)
+            if old_key==key:
+                continue
+        limit=(config.get(kind) or {}).get(key,0)
+        if limit:
+            q=capacity_bucket_query(event_id,kind,key)
+            if exclude_id: q["id"]={"$ne":exclude_id}
+            if await db.event_registrations.count_documents(q)>=limit:
+                raise HTTPException(409,"Selected registration category or membership plan is at capacity. Contact IDSEA or choose another eligible category.")
+
+async def capacity_options(event):
+    categories=(event.get("registration_master") or {}).get("categories") or {}
+    keys=set(REGISTRATION_CATEGORY_KEYS)|set(categories)
+    plans=await public_get_membership_plans()
+    return {"category_limits":{k:(categories.get(k) or {}).get("label") or k.replace("_"," ").title() for k in sorted(keys)},
+            "member_plan_limits":{p["key"]:p.get("label") or p["key"] for p in plans if p.get("key")}}
+
 async def capacity_insert(event_id, document):
     async with capacity_guard(event_id):
         info = await capacity_snapshot(event_id)
         if info["full"]:
             raise HTTPException(409,"Event capacity reached. Join the waiting list if enabled.")
+        await enforce_capacity_buckets(event_id,document)
         await db.event_registrations.insert_one(document)
 
 async def require_conference_manager(admin,event_id):
@@ -7745,23 +7783,36 @@ async def require_conference_manager(admin,event_id):
 
 @api_router.get("/admin/events/{event_id}/capacity")
 async def admin_event_capacity(event_id:str,admin=Depends(get_current_admin)):
-    await require_conference_manager(admin,event_id)
+    event=await require_conference_manager(admin,event_id)
+    config=await db.event_capacity.find_one({"_id":event_id}) or {}
     queue=await db.event_waitlist.find({"event_id":event_id},{"_id":0,"email_key":0}).sort("created_at",1).limit(500).to_list(500)
-    return {"capacity":await capacity_snapshot(event_id),"waitlist":queue,
+    return {"capacity":await capacity_snapshot(event_id),"waitlist":queue,"quota_options":await capacity_options(event),
+            "category_limits":config.get("category_limits",{}),"member_plan_limits":config.get("member_plan_limits",{}),
             "waitlist_total":await db.event_waitlist.count_documents({"event_id":event_id})}
 
 @api_router.put("/admin/events/{event_id}/capacity")
 async def admin_save_event_capacity(event_id:str,data:dict,admin=Depends(get_current_admin)):
-    await require_conference_manager(admin,event_id)
+    event=await require_conference_manager(admin,event_id)
     limit=data.get("limit")
     enabled=data.get("waitlist_enabled",False)
     if type(limit) is not int or not 0<=limit<=100000 or type(enabled) is not bool or (enabled and not limit):
         raise HTTPException(400,"Use a whole-number capacity; 0 means unlimited. Waiting list requires a limit.")
+    options=await capacity_options(event)
+    quotas={}
+    for kind in ("category_limits","member_plan_limits"):
+        values=data.get(kind,{})
+        if not isinstance(values,dict) or any(k not in options[kind] or type(v) is not int or not 0<=v<=100000 for k,v in values.items()):
+            raise HTTPException(400,"Invalid category or membership plan quota")
+        quotas[kind]={k:v for k,v in values.items() if v}
     async with capacity_guard(event_id):
         used=await db.event_registrations.count_documents({"event_id":event_id})
         if limit and limit<used:
             raise HTTPException(400,"Capacity cannot be less than saved registrations")
-        await db.event_capacity.update_one({"_id":event_id},{"$set":{"limit":limit,"waitlist_enabled":enabled,"updated_by":admin.get("username"),"updated_at":now_iso()}},upsert=True)
+        for kind,values in quotas.items():
+            for key,value in values.items():
+                if await db.event_registrations.count_documents(capacity_bucket_query(event_id,kind,key))>value:
+                    raise HTTPException(400,"Quota cannot be below existing registrations: "+key)
+        await db.event_capacity.update_one({"_id":event_id},{"$set":{"limit":limit,"waitlist_enabled":enabled,**quotas,"updated_by":admin.get("username"),"updated_at":now_iso()}},upsert=True)
     return await capacity_snapshot(event_id)
 
 @api_router.post("/public/events/{event_id}/waiting-list")
