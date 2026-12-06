@@ -38,9 +38,11 @@ const ROLE_MODULES = {
   super_admin: ['*'],
   admin: ['members', 'events', 'certificates', 'cms', 'email', 'whatsapp', 'payments', 'gallery', 'announcements', 'publications', 'executive'],
   event_manager: ['events', 'certificates', 'gallery'],
+  conference_staff: ['events'],
 };
 
 const canAccess = (role, permissions, module) => {
+  if (role === 'conference_staff') return module === 'events';
   if (module === '*') return true;
   if (module === 'super_only') return role === 'super_admin';
   const roleModules = ROLE_MODULES[role] || [];
