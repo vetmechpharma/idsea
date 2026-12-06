@@ -39,7 +39,7 @@ export default function EventRegistrationPage() {
   const [info, setInfo] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [waitForm,setWaitForm]=useState({name:'',email:'',phone:''}),[waitResult,setWaitResult]=useState(''),[waitBusy,setWaitBusy]=useState(false);
+  const [waitForm,setWaitForm]=useState({name:'',email:'',phone:''}),[waitResult,setWaitResult]=useState(''),[waitBusy,setWaitBusy]=useState(false),[waitToken,setWaitToken]=useState('');
   const [step, setStep] = useState(0);
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -328,8 +328,8 @@ export default function EventRegistrationPage() {
   if (!submitted && (info?.capacity?.full || error==='Event capacity reached. Join the waiting list if enabled.')) return (
     <div style={{background:'#f8fafc',minHeight:'100vh'}}><PublicNavbar/><div style={{maxWidth:600,margin:'0 auto',padding:'180px 16px 50px'}}><div className="admin-card">
       <h2 style={{color:'#0c3c60'}}>Registration capacity reached</h2><p>{info?.title}</p><p>No seat or payment is confirmed by a waiting-list request.</p>
-      {info?.capacity?.waitlist_enabled ? (waitResult?<p role="status">{waitResult}</p>:<form onSubmit={async e=>{e.preventDefault();setWaitBusy(true);setError('');try{const r=await axios.post(API+'/public/events/'+eventId+'/waiting-list',waitForm);setWaitResult(r.data.message)}catch(e){setError(e.response?.data?.detail||'Unable to join waiting list')}finally{setWaitBusy(false)}}}>
-      {['name','email','phone'].map(k=><label key={k} style={{display:'block',margin:'10px 0',textTransform:'capitalize'}}>{k}<input className="form-input" required type={k==='email'?'email':k==='phone'?'tel':'text'} maxLength={k==='email'?254:k==='phone'?25:150} value={waitForm[k]} onChange={e=>setWaitForm(old=>({...old,[k]:e.target.value}))}/></label>)}
+      {info?.capacity?.waitlist_enabled ? (waitResult?<p role="status">{waitResult}</p>:!waitToken?<EventEmailVerification eventId={eventId} purpose="waitlist" onVerified={r=>{setWaitToken(r.token);setWaitForm(old=>({...old,email:r.email}))}}/>:<form onSubmit={async e=>{e.preventDefault();setWaitBusy(true);setError('');try{const r=await axios.post(API+'/public/events/'+eventId+'/waiting-list',{...waitForm,waitlist_token:waitToken});setWaitResult(r.data.message)}catch(e){setError(e.response?.data?.detail||'Unable to join waiting list');if(e.response?.status===401)setWaitToken('')}finally{setWaitBusy(false)}}}>
+      {['name','email','phone'].map(k=><label key={k} style={{display:'block',margin:'10px 0',textTransform:'capitalize'}}>{k}<input className="form-input" required type={k==='email'?'email':k==='phone'?'tel':'text'} maxLength={k==='email'?254:k==='phone'?25:150} readOnly={k==='email'} value={waitForm[k]} onChange={e=>setWaitForm(old=>({...old,[k]:e.target.value}))}/></label>)}
       <button className="btn-primary" disabled={waitBusy}>{waitBusy?'Submitting…':'Join waiting list'}</button></form>):<p>Waiting list may not be enabled. Refresh to check current availability or contact IDSEA.</p>}
       {error&&<p role="alert" style={{color:'#b91c1c'}}>{error}</p>}
       <div style={{display:'flex',gap:8,flexWrap:'wrap',marginTop:16}}><button type="button" className="btn-secondary" onClick={()=>setRecovery(true)}>Resume existing registration</button><button type="button" className="btn-secondary" onClick={()=>window.location.reload()}>Refresh availability</button><Link to="/events" className="btn-secondary">Back to Events</Link></div>
