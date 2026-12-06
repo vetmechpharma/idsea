@@ -1630,6 +1630,69 @@ async def get_public_event(event_id: str):
     return public_event_payload(event)
 
 
+# Render event metadata in the original SPA HTML for crawlers and all visitors.
+# This route is opt-in via the IDSEA-only Nginx location; other pages are unchanged.
+@api_router.get("/public/event-page/{event_id}")
+async def public_event_html(event_id: str):
+    import json
+    from urllib.parse import urlsplit, urljoin, quote
+    from fastapi.responses import HTMLResponse
+    event = await db.events.find_one(event_public_query(event_id), {"_id": 0})
+    if not event:
+        return HTMLResponse('<!doctype html><html><head><meta name="robots" content="noindex"><title>Event not found | IDSEA</title></head><body><h1>Event not found</h1><a href="/events">All events</a></body></html>', status_code=404, headers={"Cache-Control":"no-store"})
+    config = event.get("conference_config") or {}
+    base = "https://idsea.in"
+    canonical = base + "/events/" + quote(str(config.get("slug") or event["id"]), safe="")
+    def plain(value):
+        return re.sub(r"\s+", " ", html_module.unescape(re.sub(r"<[^>]*>", " ", str(value or "")))).strip()
+    def asset(value):
+        url = urljoin(base+"/", str(value or ""))
+        parsed = urlsplit(url)
+        return url if value and parsed.scheme in ("http","https") and parsed.netloc and not parsed.username and not parsed.password else ""
+    def esc(value):
+        return html_module.escape(str(value or ""), quote=True)
+    title = plain(config.get("seo_title") or (event["title"]+" | IDSEA"))
+    description = plain(config.get("seo_description") or event.get("description") or event["title"])[:300]
+    image = asset(config.get("og_image") or event.get("image_url"))
+    og_title = plain(config.get("og_title") or title)
+    og_description = plain(config.get("og_description") or description)
+    schema = {"@context":"https://schema.org","@type":"Event","name":plain(event["title"]),"url":canonical,"description":description}
+    for key, field in (("startDate","date"),("endDate","end_date")):
+        if event.get(field):
+            schema[key] = str(event[field])
+    modes = {"physical":"OfflineEventAttendanceMode","virtual":"OnlineEventAttendanceMode","hybrid":"MixedEventAttendanceMode"}
+    if config.get("mode") in modes:
+        schema["eventAttendanceMode"]="https://schema.org/"+modes[config["mode"]]
+    statuses={"cancelled":"EventCancelled","postponed":"EventPostponed","upcoming":"EventScheduled"}
+    if event.get("status") in statuses:
+        schema["eventStatus"]="https://schema.org/"+statuses[event["status"]]
+    if event.get("venue") and config.get("mode") != "virtual":
+        schema["location"]={"@type":"Place","name":plain(event["venue"])}
+    if image:
+        schema["image"]=[image]
+    schema["organizer"]={"@type":"Organization","name":plain(config.get("organizer") or "IDSEA")}
+    # Prevent JSON-LD from closing its script element, even for malicious stored text.
+    structured=json.dumps(schema,ensure_ascii=True).replace("<","\\u003c").replace(">","\\u003e").replace("&","\\u0026")
+    tags=[f"<title>{esc(title)}</title>"]
+    for name,value in (("description",description),("keywords",config.get("seo_keywords")),("robots","index, follow"),("twitter:card","summary_large_image" if image else "summary"),("twitter:title",og_title),("twitter:description",og_description),("twitter:image",image)):
+        if value:
+            tags.append(f'<meta name="{name}" content="{esc(value)}">')
+    for name,value in (("og:type","website"),("og:title",og_title),("og:description",og_description),("og:url",canonical),("og:site_name","IDSEA"),("og:image",image)):
+        if value:
+            tags.append(f'<meta property="{name}" content="{esc(value)}">')
+    tags.append(f'<link rel="canonical" href="{esc(canonical)}">')
+    tags.append('<script type="application/ld+json">'+structured+'</script>')
+    try:
+        document = (ROOT_DIR.parent/"frontend"/"build"/"index.html").read_text(encoding="utf-8")
+    except OSError:
+        raise HTTPException(503,"Frontend build unavailable")
+    # Remove only conflicting metadata from the static shell; retain assets and favicon.
+    document = re.sub(r"<title\b[^>]*>.*?</title>", "", document, flags=re.I|re.S)
+    document = re.sub(r'<meta\b[^>]*(?:name|property)\s*=\s*["\'](?:description|keywords|robots|og:[^"\']+|twitter:[^"\']+)["\'][^>]*>', "", document, flags=re.I)
+    document = re.sub(r'<link\b[^>]*rel\s*=\s*["\']canonical["\'][^>]*>', "", document, flags=re.I)
+    document = re.sub(r"</head>", lambda _: "".join(tags)+"</head>", document, count=1, flags=re.I)
+    return HTMLResponse(document,headers={"Cache-Control":"no-cache","X-Content-Type-Options":"nosniff","X-Frame-Options":"SAMEORIGIN"})
+
 @api_router.get("/public/events/{event_id}/details")
 async def get_public_event_details(event_id: str):
     event = await db.events.find_one(event_public_query(event_id), {"_id": 0})
