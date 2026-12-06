@@ -42,6 +42,10 @@ export default function EventRegistrationPage() {
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [regResult, setRegResult] = useState(null);
+  const [customAnswers,setCustomAnswers]=useState({});
+  const customFields=info?.registration_master?.fields||[];
+  const categories=REG_CATEGORIES.filter(c=>info?.registration_master?.categories?.[c.key]?.enabled!==false).map(c=>({...c,label:info?.registration_master?.categories?.[c.key]?.label||c.label}));
+  const feeCols=FEE_TABLE_COLS.filter(c=>categories.some(x=>x.key===c.key)).map(c=>({...c,label:categories.find(x=>x.key===c.key)?.label+' ('+(c.key==='international'?'USD':'INR')+')'}));
 
   // Step 1: Category
   const [registrationCategory, setRegistrationCategory] = useState('');
@@ -244,10 +248,11 @@ export default function EventRegistrationPage() {
     return true;
   }, [form, registrationCategory, identityProofUrl, bonafideCertUrl]);
 
+  const customComplete=customFields.every(f=>!f.required || (f.type==='checkbox'?customAnswers[f.key]===true: String(customAnswers[f.key]??'').trim()!==''));
   const canProceedStep3 = !!accomChoice && (accomChoice !== 'premium_hotel' || (selectedHotelIdx >= 0 && selectedRoomType));
 
   const handleSubmit = async () => {
-    if (!form.name || !form.email || !form.phone) return;
+    if (!form.name || !form.email || !form.phone || !customComplete) return;
     // Prevent duplicate submission if registration already created
     if (regResult) {
       if (totalAmount > 0) setStep(5);
@@ -261,6 +266,7 @@ export default function EventRegistrationPage() {
         member_id: memberData?.membership_id || '',
         member_category: memberData?.membership_type || '',
         registration_category: registrationCategory,
+        custom_answers: customAnswers,
         name: form.name, email: form.email, phone: form.phone,
         qualification: form.qualification, organization: form.organization, state: form.state,
         address_line1: form.address_line1, address_line2: form.address_line2,
@@ -437,7 +443,7 @@ export default function EventRegistrationPage() {
                         <tr>
                           <th>Tier</th>
                           <th>Deadline</th>
-                          {FEE_TABLE_COLS.map(c => <th key={c.key}>{c.label}</th>)}
+                          {feeCols.map(c => <th key={c.key}>{c.label}</th>)}
                         </tr>
                       </thead>
                       <tbody>
@@ -453,7 +459,7 @@ export default function EventRegistrationPage() {
                                 <CalendarClock size={13} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '4px', color: '#6b7280' }} />
                                 {formatDate(tier.deadline)}
                               </td>
-                              {FEE_TABLE_COLS.map(c => (
+                              {feeCols.map(c => (
                                 <td key={c.key} className="amount">
                                   {c.key === 'international' ? '$' : '\u20B9'}{(tier.fees?.[c.key] || 0).toLocaleString('en-IN')}
                                 </td>
@@ -479,7 +485,7 @@ export default function EventRegistrationPage() {
                             <span style={{ fontSize: '12px', color: '#6b7280' }}>By {formatDate(tier.deadline)}</span>
                           </div>
                           <div className="fee-card-body">
-                            {FEE_TABLE_COLS.map(c => (
+                            {feeCols.map(c => (
                               <div key={c.key} className="fee-card-row">
                                 <span>{c.label.replace(' (INR)', '').replace(' (USD)', '')}</span>
                                 <span style={{ fontFamily: 'Poppins', fontWeight: 700, color: '#0c3c60' }}>
@@ -503,7 +509,7 @@ export default function EventRegistrationPage() {
                     Standard accommodation with registration. Premium hotels available as upgrade.
                     {(accom.free_categories || []).length > 0 && (
                       <span style={{ display: 'block', marginTop: '4px', color: '#1e7a4d', fontWeight: 600 }}>
-                        Free accommodation for: {accom.free_categories.map(c => REG_CATEGORIES.find(rc => rc.feeKey === c)?.label || c).join(', ')}
+                        Free accommodation for: {accom.free_categories.map(c => categories.find(rc => rc.feeKey === c)?.label || c).join(', ')}
                       </span>
                     )}
                   </p>
@@ -513,7 +519,7 @@ export default function EventRegistrationPage() {
                         <tr>
                           <th>Tier</th>
                           <th>Deadline</th>
-                          {FEE_TABLE_COLS.filter(c => c.key !== 'international').map(c => <th key={c.key}>{c.label}</th>)}
+                          {feeCols.filter(c => c.key !== 'international').map(c => <th key={c.key}>{c.label}</th>)}
                         </tr>
                       </thead>
                       <tbody>
@@ -527,7 +533,7 @@ export default function EventRegistrationPage() {
                                 {isActive && <span className="active-badge">CURRENT</span>}
                               </td>
                               <td style={{ whiteSpace: 'nowrap' }}><CalendarClock size={13} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '4px', color: '#6b7280' }} />{formatDate(tier.deadline)}</td>
-                              {FEE_TABLE_COLS.filter(c => c.key !== 'international').map(c => (
+                              {feeCols.filter(c => c.key !== 'international').map(c => (
                                 <td key={c.key} className="amount">
                                   {freeCats.includes(c.key) ? <span className="free-badge">FREE</span> : `\u20B9${(tier.accommodation_fees?.[c.key] || 0).toLocaleString('en-IN')}`}
                                 </td>
@@ -620,7 +626,7 @@ export default function EventRegistrationPage() {
                 <h3 style={{ fontFamily: 'Poppins', fontSize: '18px', fontWeight: 700, color: '#0c3c60', marginBottom: '24px' }}>Select Registration Category</h3>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '12px', marginBottom: '24px' }}>
-                  {REG_CATEGORIES.map(cat => {
+                  {categories.map(cat => {
                     const fee = currentTier?.fees?.[cat.feeKey] || 0;
                     const isSelected = registrationCategory === cat.key;
                     return (
@@ -695,7 +701,7 @@ export default function EventRegistrationPage() {
                 {registrationCategory && registrationCategory !== 'member' && currentTier && (
                   <div style={{ background: '#f0f9ff', borderRadius: '10px', padding: '16px', border: '1px solid #bae6fd', marginBottom: '16px' }}>
                     <span style={{ fontSize: '13px', color: '#6b7280' }}>
-                      {REG_CATEGORIES.find(c => c.key === registrationCategory)?.label} Fee ({currentTier.name}):
+                      {categories.find(c => c.key === registrationCategory)?.label} Fee ({currentTier.name}):
                     </span>
                     <span style={{ fontSize: '18px', fontWeight: 800, color: '#0c3c60', marginLeft: '8px', fontFamily: 'Poppins' }}>
                       {registrationCategory === 'international' ? '$' : '\u20B9'}{regFee}
@@ -965,9 +971,10 @@ export default function EventRegistrationPage() {
                   </div>
                 )}
 
+                {customFields.length>0 && <div style={{marginTop:16,marginBottom:16}}><h3>Additional information</h3>{customFields.map(f=><label key={f.key} className="form-group" style={{display:'block',marginBottom:12}}>{f.label}{f.required?' *':''}{f.type==='checkbox'?<input type="checkbox" checked={customAnswers[f.key]===true} onChange={e=>setCustomAnswers(old=>({...old,[f.key]:e.target.checked}))}/>:f.type==='select'?<select className="form-input" value={customAnswers[f.key]||''} onChange={e=>setCustomAnswers(old=>({...old,[f.key]:e.target.value}))}><option value="">Select</option>{f.options.map(x=><option key={x} value={x}>{x}</option>)}</select>:f.type==='textarea'?<textarea className="form-input" maxLength={2000} value={customAnswers[f.key]||''} onChange={e=>setCustomAnswers(old=>({...old,[f.key]:e.target.value}))}/>:<input className="form-input" type={f.type} maxLength={2000} value={customAnswers[f.key]||''} onChange={e=>setCustomAnswers(old=>({...old,[f.key]:e.target.value}))}/>}</label>)}</div>}
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '24px' }}>
                   <button onClick={() => setStep(1)} className="btn-secondary"><ArrowLeft size={14} /> Back</button>
-                  <button onClick={() => canProceedStep2 && setStep(accomEnabled ? 3 : 4)} disabled={!canProceedStep2}
+                  <button onClick={() => canProceedStep2 && customComplete && setStep(accomEnabled ? 3 : 4)} disabled={!canProceedStep2 || !customComplete}
                     className="btn-primary" data-testid="step2-next" style={{ opacity: !canProceedStep2 ? 0.5 : 1 }}>
                     Next <ArrowRight size={14} />
                   </button>
@@ -1131,7 +1138,7 @@ export default function EventRegistrationPage() {
                       <div><span style={{ color: '#6b7280' }}>Name:</span> <strong>{form.name}</strong></div>
                       <div><span style={{ color: '#6b7280' }}>Email:</span> {form.email}</div>
                       <div><span style={{ color: '#6b7280' }}>Phone:</span> {form.phone}</div>
-                      <div><span style={{ color: '#6b7280' }}>Category:</span> <strong style={{ textTransform: 'capitalize' }}>{REG_CATEGORIES.find(c => c.key === registrationCategory)?.label}</strong></div>
+                      <div><span style={{ color: '#6b7280' }}>Category:</span> <strong style={{ textTransform: 'capitalize' }}>{categories.find(c => c.key === registrationCategory)?.label}</strong></div>
                       {registrationCategory === 'member' && memberData?.membership_id && (
                         <div><span style={{ color: '#6b7280' }}>Member ID:</span> <strong>{memberData.membership_id}</strong></div>
                       )}
