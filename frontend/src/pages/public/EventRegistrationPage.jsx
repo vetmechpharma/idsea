@@ -4,6 +4,7 @@ import axios from 'axios';
 import PublicNavbar from '../../components/public/PublicNavbar';
 import PublicFooter from '../../components/public/PublicFooter';
 import PaymentPage from '../../components/PaymentPage';
+import EventEmailVerification from '../../components/EventEmailVerification';
 import PhoneInput from '../../components/PhoneInput';
 import {
   CheckCircle, ArrowRight, ArrowLeft, Phone, Search,
@@ -42,6 +43,10 @@ export default function EventRegistrationPage() {
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [regResult, setRegResult] = useState(null);
+  const [memberAccessToken,setMemberAccessToken]=useState('');
+  const [eventAccessToken,setEventAccessToken]=useState('');
+  const [recovery,setRecovery]=useState(false);
+  const [recovered,setRecovered]=useState(null);
   const [customAnswers,setCustomAnswers]=useState({});
   const customFields=info?.registration_master?.fields||[];
   const customCategories=Object.entries(info?.registration_master?.categories||{}).filter(([key])=>key.startsWith('custom_')).map(([key,c])=>({key,label:c.label||key,description:c.description||'Event-specific participant category',feeKey:key}));
@@ -51,10 +56,7 @@ export default function EventRegistrationPage() {
 
   // Step 1: Category
   const [registrationCategory, setRegistrationCategory] = useState('');
-  const [phone, setPhone] = useState('');
-  const [lookupLoading, setLookupLoading] = useState(false);
   const [memberData, setMemberData] = useState(null);
-  const [lookupError, setLookupError] = useState('');
 
   // Step 2: Details
   const [form, setForm] = useState({
@@ -185,24 +187,9 @@ export default function EventRegistrationPage() {
   const totalAmount = regFee + accomFee + addPersonFee + addonFee + memFee;
 
   // Member lookup
-  const lookupMember = async () => {
-    if (!phone || phone.length < 5) { setLookupError('Enter a valid phone number'); return; }
-    setLookupLoading(true); setLookupError(''); setMemberData(null);
-    try {
-      const r = await axios.get(`${API}/public/members/lookup?phone=${encodeURIComponent(phone)}`);
-      if (r.data.found) {
-        setMemberData(r.data.member);
-        setForm(f => ({
-          ...f,
-          name: r.data.member.name || '', email: r.data.member.email || '',
-          phone: r.data.member.phone || phone, qualification: r.data.member.qualification || '',
-          organization: r.data.member.organization || '', state: r.data.member.state || '',
-        }));
-      } else {
-        setLookupError('No approved member found with this phone number.');
-      }
-    } catch { setLookupError('Lookup failed. Please try again.'); }
-    setLookupLoading(false);
+  const acceptVerifiedMember=({member,token})=>{
+    setMemberData(member);setMemberAccessToken(token);
+    setForm(f=>({...f,name:member.name||'',email:member.email||'',phone:member.phone||'',qualification:member.qualification||'',organization:member.organization||'',state:member.state||''}));
   };
 
   // PDF upload handler
@@ -269,6 +256,7 @@ export default function EventRegistrationPage() {
       const payload = {
         is_member: registrationCategory === 'member',
         member_id: memberData?.membership_id || '',
+        member_access_token: registrationCategory==='member'?memberAccessToken:'',
         member_category: memberData?.membership_type || '',
         registration_category: registrationCategory,
         custom_answers: customAnswers,
@@ -301,6 +289,7 @@ export default function EventRegistrationPage() {
       const r = await axios.post(`${API}/public/events/${eventId}/register`, payload);
       const reg = r.data.registration;
       setRegResult(reg);
+      setEventAccessToken(r.data.event_access_token||'');
       const serverTotal = reg?.total_amount ?? totalAmount;
       if (serverTotal > 0) setStep(5);
       else setSubmitted(true);
@@ -322,12 +311,24 @@ export default function EventRegistrationPage() {
     </div>
   );
 
+  if (recovery) return (
+    <div style={{background:'#f8fafc',minHeight:'100vh'}}><PublicNavbar/><div style={{maxWidth:650,margin:'0 auto',padding:'180px 16px 50px'}}>
+    <div className="admin-card" style={{background:'white',padding:20,borderRadius:12}}>
+      <button type="button" className="btn-secondary" onClick={()=>{setRecovery(false);setRecovered(null);setEventAccessToken('')}}>Back to registration</button>
+      {!recovered?<EventEmailVerification eventId={eventId} purpose="recovery" onVerified={r=>{setRecovered(r.registration);setEventAccessToken(r.token)}}/>:<>
+      <h2>Existing registration</h2><p>{recovered.name}</p><p>Payment status: {recovered.payment_status}</p><p>Saved amount: {recovered.currency||(recovered.registration_category==='international'?'USD':'INR')} {recovered.total_amount}</p>
+      {['pending','rejected'].includes(recovered.payment_status)&&recovered.total_amount>0?<><p style={{fontSize:13,color:'#92400e'}}>If you have already paid or money was debited, contact IDSEA before retrying.</p><PaymentPage amount={recovered.total_amount} name={recovered.name} email={recovered.email} phone={recovered.phone} purpose="event_registration" eventRegistrationId={recovered.id} eventAccessToken={eventAccessToken} currency={recovered.currency||(recovered.registration_category==='international'?'USD':'INR')} isInternational={(recovered.currency||(recovered.registration_category==='international'?'USD':'INR'))==='USD'} onSuccess={method=>setRecovered(r=>({...r,payment_status:method==='razorpay'?'paid':'verification_pending'}))} onCancel={()=>setRecovered(null)}/></>:<p>No further payment is available for this registration at present.</p>}
+      </>}
+    </div></div><PublicFooter/></div>
+  );
+
   if (error && !info) return (
     <div style={{ background: '#f8fafc', minHeight: '100vh' }}>
       <PublicNavbar />
       <div style={{ paddingTop: '200px', textAlign: 'center', padding: '200px 24px 80px' }}>
         <div style={{ maxWidth: '500px', margin: '0 auto', background: 'white', borderRadius: '16px', padding: '48px', boxShadow: '0 4px 12px rgba(0,0,0,0.06)' }}>
           <p style={{ color: '#ef4444', fontSize: '16px', fontFamily: 'Poppins', fontWeight: 600 }}>{error}</p>
+          <button type="button" className="btn-secondary" onClick={()=>setRecovery(true)} style={{marginTop:12}}>Resume existing registration</button><br/>
           <Link to="/events" className="btn-primary" style={{ textDecoration: 'none', marginTop: '16px', display: 'inline-flex' }}>Back to Events</Link>
         </div>
       </div>
@@ -617,6 +618,7 @@ export default function EventRegistrationPage() {
                   style={{ padding: '16px 40px', fontSize: '16px', fontFamily: 'Poppins', fontWeight: 700 }}>
                   Proceed to Register <ArrowRight size={18} />
                 </button>
+                <div style={{marginTop:12}}><button type="button" className="btn-secondary" onClick={()=>setRecovery(true)}>Already registered? Resume payment</button></div>
               </div>
             </div>
           )}
@@ -637,7 +639,7 @@ export default function EventRegistrationPage() {
                     return (
                       <button key={cat.key} onClick={() => {
                         setRegistrationCategory(cat.key);
-                        if (cat.key !== 'member') { setMemberData(null); setPhone(''); setLookupError(''); }
+                        if (cat.key !== 'member') { setMemberData(null); setMemberAccessToken(''); }
                       }}
                         disabled={cat.key.startsWith('custom_')&&currentTier?.fees?.[cat.key]==null}
                         data-testid={`cat-${cat.key}`}
@@ -664,19 +666,7 @@ export default function EventRegistrationPage() {
                 </div>
 
                 {/* IDSEA Member Lookup */}
-                {registrationCategory === 'member' && !memberData && (
-                  <div style={{ background: '#f8fafc', borderRadius: '10px', padding: '20px', border: '1px solid #e5e7eb', marginBottom: '16px' }}>
-                    <label className="form-label"><Phone size={14} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '6px' }} />Enter your registered mobile number</label>
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      <input value={phone} onChange={e => setPhone(e.target.value)} className="form-input" placeholder="+91 98765 43210" data-testid="phone-lookup-input" style={{ flex: 1 }}
-                        onKeyDown={e => e.key === 'Enter' && lookupMember()} />
-                      <button onClick={lookupMember} disabled={lookupLoading} data-testid="lookup-btn" className="btn-primary" style={{ whiteSpace: 'nowrap' }}>
-                        {lookupLoading ? 'Searching...' : <><Search size={14} /> Find</>}
-                      </button>
-                    </div>
-                    {lookupError && <p style={{ color: '#ef4444', fontSize: '13px', marginTop: '8px' }}>{lookupError}</p>}
-                  </div>
-                )}
+                {registrationCategory === 'member' && !memberData && <EventEmailVerification eventId={eventId} purpose="member" onVerified={acceptVerifiedMember}/>}
 
                 {/* Member Found */}
                 {registrationCategory === 'member' && memberData && (
@@ -685,7 +675,7 @@ export default function EventRegistrationPage() {
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
                       <CheckCircle size={18} style={{ color: '#1e7a4d' }} />
                       <span style={{ fontFamily: 'Poppins', fontWeight: 700, color: '#1e7a4d', fontSize: '14px' }}>Member Found!</span>
-                      <button onClick={() => { setMemberData(null); setPhone(''); }} style={{ marginLeft: 'auto', background: 'none', border: 'none', cursor: 'pointer', color: '#6b7280', fontSize: '12px' }}>Change</button>
+                      <button onClick={() => { setMemberData(null); setMemberAccessToken(''); }} style={{ marginLeft: 'auto', background: 'none', border: 'none', cursor: 'pointer', color: '#6b7280', fontSize: '12px' }}>Change</button>
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '14px' }}>
                       <div><span style={{ color: '#6b7280' }}>Name:</span> <strong>{memberData.name}</strong></div>
@@ -1283,11 +1273,12 @@ export default function EventRegistrationPage() {
                   purpose="event_registration"
                   memberId={memberData?.membership_id || ''}
                   eventRegistrationId={regResult.id}
+                  eventAccessToken={eventAccessToken}
                   membershipType={membershipType || memberData?.membership_type || ''}
                   currency={regResult.currency||currency}
                   isInternational={(regResult.currency||currency)==='USD'}
                   onSuccess={handlePaymentSuccess}
-                  onCancel={() => setSubmitted(true)}
+                  onCancel={() => {setSubmitted(false);setRecovery(true);setRecovered(null)}}
                 />
               </div>
             )}
