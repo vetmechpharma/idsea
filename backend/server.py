@@ -120,6 +120,8 @@ class Member(BaseModel):
     qualification: Optional[str] = ""
     specialization: Optional[str] = ""
     organization: Optional[str] = ""
+    farm_name: Optional[str] = ""
+    application_form_profile: Optional[str] = ""
     permanent_address: Optional[dict] = Field(default_factory=lambda: {"line1": "", "line2": "", "line3": "", "state": "", "district": "", "pincode": ""})
     contact_address: Optional[dict] = Field(default_factory=lambda: {"line1": "", "line2": "", "line3": "", "state": "", "district": "", "pincode": ""})
     contact_same_as_permanent: Optional[bool] = False
@@ -155,6 +157,7 @@ class MemberCreate(BaseModel):
     qualification: Optional[str] = ""
     specialization: Optional[str] = ""
     organization: Optional[str] = ""
+    farm_name: Optional[str] = ""
     permanent_address: Optional[dict] = Field(default_factory=lambda: {"line1": "", "line2": "", "line3": "", "state": "", "district": "", "pincode": ""})
     contact_address: Optional[dict] = Field(default_factory=lambda: {"line1": "", "line2": "", "line3": "", "state": "", "district": "", "pincode": ""})
     contact_same_as_permanent: Optional[bool] = False
@@ -180,6 +183,7 @@ class MemberUpdate(BaseModel):
     qualification: Optional[str] = None
     specialization: Optional[str] = None
     organization: Optional[str] = None
+    farm_name: Optional[str] = None
     permanent_address: Optional[dict] = None
     contact_address: Optional[dict] = None
     contact_same_as_permanent: Optional[bool] = None
@@ -929,6 +933,9 @@ def generate_registration_pdf(member: dict) -> bytes:
         ["Organization", member.get("organization", "")],
         ["Country", member.get("country", "India")],
     ]
+    if member.get("application_form_profile")=="farmer" or (not member.get("application_form_profile") and member.get("membership_type")=="farmer"):
+        personal_data=[row for row in personal_data if row[0] not in ("Qualification","Specialization","Organization")]
+        personal_data.insert(3,["Farm Name",member.get("farm_name") or "Not provided"])
     t = Table(personal_data, colWidths=[140, 370])
     t.setStyle(TableStyle([
         ('FONTNAME', (0, 0), (0, -1), 'Helvetica-Bold'),
@@ -1409,12 +1416,37 @@ async def get_public_members(
     return members
 
 
+def membership_form_profile(plan):
+    # Compatibility for existing farmer plan; explicit configuration wins.
+    return plan.get("form_profile") or ("farmer" if plan.get("key")=="farmer" else "standard")
+
 @api_router.post("/public/members/apply")
 async def apply_membership(data: MemberCreate, background_tasks: BackgroundTasks):
+    plans=await public_get_membership_plans()
+    plan=next((p for p in plans if p.get("key")==data.membership_type),None)
+    if not plan:
+        raise HTTPException(400,"Membership plan is unavailable")
+    profile=membership_form_profile(plan)
+    if profile=="farmer":
+        if data.prefix not in ("Mr.","Mrs.","Ms."):
+            raise HTTPException(400,"Select Mr., Mrs. or Ms.")
+        if not data.name.strip() or not data.email.strip() or not (data.phone or "").strip() or not data.photo_url:
+            raise HTTPException(400,"Name, email, phone and profile photo are required")
+        address=data.permanent_address or {}
+        if any(not str(address.get(k) or "").strip() for k in ("line1","line2","line3","state","district","pincode")):
+            raise HTTPException(400,"Complete the permanent address")
+        data.farm_name=(data.farm_name or "").strip()
+        if len(data.farm_name)>200:
+            raise HTTPException(400,"Farm name must be at most 200 characters")
+        data.qualification=""
+        data.specialization=""
+        data.organization=""
+    else:
+        data.farm_name=""
     existing = await db.members.find_one({"email": data.email})
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
-    member = Member(**{**data.model_dump(), "payment_status": "pending"})
+    member = Member(**{**data.model_dump(), "payment_status": "pending", "application_form_profile":profile})
     member.join_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     # Derive state from permanent_address for backward compat
     if data.permanent_address and data.permanent_address.get("state"):
@@ -1438,7 +1470,7 @@ async def apply_membership(data: MemberCreate, background_tasks: BackgroundTasks
                 variables = {
                     "member_name": _full_name(member.model_dump()), "email": member.email,
                     "phone": member.phone or "", "qualification": member.qualification or "",
-                    "organization": member.organization or "", "membership_type": label,
+                    "organization": member.organization or "", "farm_name": member.farm_name or "", "membership_type": label,
                     "state": member.state or "", "payment_status": member.payment_status,
                     "application_date": member.join_date,
                 }
@@ -5523,6 +5555,8 @@ async def admin_get_membership_plans(admin=Depends(get_current_admin)):
 
 @api_router.post("/admin/membership-plans")
 async def admin_create_membership_plan(data: dict, admin=Depends(get_current_admin)):
+    if data.get("form_profile") not in (None,"standard","farmer"):
+        raise HTTPException(400,"Invalid membership form profile")
     plan = {
         "id": str(uuid.uuid4()),
         "key": data.get("key", "").lower().replace(" ", "_"),
@@ -5532,6 +5566,7 @@ async def admin_create_membership_plan(data: dict, admin=Depends(get_current_adm
         "enabled": data.get("enabled", True),
         "description": data.get("description", ""),
         "validity_months": int(data.get("validity_months", 0)),
+        "form_profile": data.get("form_profile") or ("farmer" if data.get("key","").lower().replace(" ","_")=="farmer" else "standard"),
         "created_at": now_iso(),
     }
     await db.membership_plans.insert_one(plan)
@@ -5541,7 +5576,9 @@ async def admin_create_membership_plan(data: dict, admin=Depends(get_current_adm
 
 @api_router.put("/admin/membership-plans/{plan_id}")
 async def admin_update_membership_plan(plan_id: str, data: dict, admin=Depends(get_current_admin)):
-    update = {k: v for k, v in data.items() if k in ("key", "label", "fee_inr", "fee_usd", "enabled", "description", "validity_months")}
+    if "form_profile" in data and data["form_profile"] not in ("standard","farmer"):
+        raise HTTPException(400,"Invalid membership form profile")
+    update = {k: v for k, v in data.items() if k in ("key", "label", "fee_inr", "fee_usd", "enabled", "description", "validity_months","form_profile")}
     if "fee_inr" in update:
         update["fee_inr"] = float(update["fee_inr"])
     if "fee_usd" in update:
