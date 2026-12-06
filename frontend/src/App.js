@@ -27,6 +27,7 @@ import DashboardPage from './pages/admin/DashboardPage';
 import MembersAdmin from './pages/admin/MembersAdmin';
 import PaymentsAdmin from './pages/admin/PaymentsAdmin';
 import EventsAdmin from './pages/admin/EventsAdmin';
+import ConferenceDashboard from './pages/admin/ConferenceDashboard';
 import NewsAdmin from './pages/admin/NewsAdmin';
 import AnnouncementsPage from './pages/public/AnnouncementsPage';
 import AnnouncementDetailPage from './pages/public/AnnouncementDetailPage';
@@ -58,6 +59,7 @@ import ScrollToTop from './components/ScrollToTop';
 const ProtectedRoute = ({ children }) => {
   const { admin } = useAuth();
   if (!admin) return <Navigate to="/admin/login" replace />;
+  if (admin.role === "conference_staff" && !/^\/admin\/events(?:\/[^/]+\/(?:dashboard|preview|registrations))?\/?$/.test(window.location.pathname)) return <Navigate to="/admin/events" replace />;
   return children;
 };
 
@@ -95,6 +97,8 @@ function App() {
             <Route path="members" element={<MembersAdmin />} />
             <Route path="payments" element={<PaymentsAdmin />} />
             <Route path="events" element={<EventsAdmin />} />
+            <Route path="events/:eventId/dashboard" element={<ConferenceDashboard />} />
+            <Route path="events/:eventId/preview" element={<EventDetailPage preview />} />
             <Route path="events/:eventId/registrations" element={<EventRegistrations />} />
             <Route path="events/:eventId/details" element={<EventDetailEditor />} />
             <Route path="news" element={<NewsAdmin />} />
