@@ -1371,21 +1371,14 @@ async def get_public_member_stats():
     pipeline = [
         {"$group": {"_id": "$membership_type", "count": {"$sum": 1}}}
     ]
-    results = await db.members.aggregate(pipeline).to_list(20)
-    category_counts = {}
-    for r in results:
-        key = r["_id"]
-        if not key:
-            continue
-        # Merge student and students_membership into one
-        if key in ("student", "students_membership"):
-            category_counts["students_membership"] = category_counts.get("students_membership", 0) + r["count"]
-        else:
-            category_counts[key] = r["count"]
+    results = await db.members.aggregate(pipeline).to_list(None)
+    category_counts = {r["_id"]: r["count"] for r in results if isinstance(r["_id"],str) and r["_id"]}
+    plan_labels = {p["key"]:p.get("label") or p["key"] for p in await db.membership_plans.find({}, {"_id":0,"key":1,"label":1}).to_list(None) if p.get("key")}
     total = await db.members.count_documents({})
     return {
         "total": total,
-        "categories": category_counts
+        "categories": category_counts,
+        "category_labels": plan_labels
     }
 
 
