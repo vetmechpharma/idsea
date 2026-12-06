@@ -33,6 +33,11 @@ export default function EventRegistrations() {
   const [search, setSearch] = useState('');
   const [filterPayment, setFilterPayment] = useState('');
   const [filterCategory, setFilterCategory] = useState('');
+  const [filterMemberPlan,setFilterMemberPlan]=useState('');
+  const [memberPlans,setMemberPlans]=useState([]);
+  useEffect(()=>{let active=true;axios.get(API+'/public/membership-plans').then(r=>{if(active)setMemberPlans(r.data||[])}).catch(()=>{});return()=>{active=false};},[]);
+  const planLabel=key=>memberPlans.find(p=>p.key===key)?.label||key;
+  const planKeys=[...new Set([...memberPlans.map(p=>p.key),...regs.map(r=>r.member_category).filter(Boolean)])];
   const [filterAccom, setFilterAccom] = useState('');
   const [filterRoom, setFilterRoom] = useState('');
   const [showFilters, setShowFilters] = useState(false);
@@ -86,11 +91,12 @@ export default function EventRegistrations() {
     }
     if (filterPayment) list = list.filter(r => r.payment_status === filterPayment);
     if (filterCategory) list = list.filter(r => r.registration_category === filterCategory);
+    if (filterMemberPlan) list = list.filter(r => r.member_category === filterMemberPlan);
     if (filterAccom) list = list.filter(r => r.accommodation_choice === filterAccom);
     if (filterRoom === 'assigned') list = list.filter(r => r.assigned_room_no);
     if (filterRoom === 'unassigned') list = list.filter(r => !r.assigned_room_no && r.accommodation_choice && r.accommodation_choice !== 'self' && r.accommodation_choice !== 'none');
     return list;
-  }, [regs, search, filterPayment, filterCategory, filterAccom, filterRoom]);
+  }, [regs, search, filterPayment, filterCategory, filterMemberPlan, filterAccom, filterRoom]);
 
   const stats = useMemo(() => {
     const byCat = {};
@@ -106,8 +112,8 @@ export default function EventRegistrations() {
     };
   }, [regs]);
 
-  const hasFilters = search || filterPayment || filterCategory || filterAccom || filterRoom;
-  const clearFilters = () => { setSearch(''); setFilterPayment(''); setFilterCategory(''); setFilterAccom(''); setFilterRoom(''); };
+  const hasFilters = search || filterPayment || filterCategory || filterMemberPlan || filterAccom || filterRoom;
+  const clearFilters = () => { setSearch(''); setFilterPayment(''); setFilterCategory(''); setFilterMemberPlan(''); setFilterAccom(''); setFilterRoom(''); };
 
   const updatePayment = async (id, status) => {
     try { await axios.put(`${API}/admin/event-registrations/${id}/payment`, { payment_status: status }, { headers }); showToast('Payment updated'); load(); } catch { showToast('Update failed'); }
@@ -256,7 +262,7 @@ export default function EventRegistrations() {
             <input value={search} onChange={e => setSearch(e.target.value)} className="form-input" placeholder="Search name, email, phone, member ID..." data-testid="search-input" style={{ paddingLeft: '32px', height: '38px', fontSize: '13px' }} />
           </div>
           <button onClick={() => setShowFilters(v => !v)} className="btn-secondary" style={{ height: '38px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '4px' }} data-testid="toggle-filters">
-            <Filter size={13} /> Filters {hasFilters ? `(${[filterPayment, filterCategory, filterAccom, filterRoom].filter(Boolean).length})` : ''}
+            <Filter size={13} /> Filters {hasFilters ? `(${[filterPayment, filterCategory, filterMemberPlan, filterAccom, filterRoom].filter(Boolean).length})` : ''}
           </button>
           {hasFilters && <button onClick={clearFilters} style={{ background: '#fee2e2', color: '#991b1b', border: 'none', padding: '8px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: 600, height: '38px' }}><X size={12} /> Clear All</button>}
           <span style={{ fontSize: '13px', color: '#6b7280', marginLeft: 'auto' }}>{filtered.length} of {regs.length} registrations</span>
@@ -270,6 +276,7 @@ export default function EventRegistrations() {
               <option value="student">Student/JRF/SRF/RA/Retired</option>
               <option value="international">International</option>
             </select>
+            <select value={filterMemberPlan} onChange={e=>setFilterMemberPlan(e.target.value)} className="form-select" aria-label="Membership plan"><option value="">All Membership Plans</option>{planKeys.map(key=><option key={key} value={key}>{planLabel(key)}</option>)}</select>
             <select value={filterPayment} onChange={e => setFilterPayment(e.target.value)} className="form-select" style={{ height: '36px', fontSize: '12px', minWidth: '120px' }} data-testid="filter-payment">
               <option value="">All Payments</option>
               <option value="paid">Paid</option><option value="pending">Pending</option><option value="verification_pending">Verifying</option>
@@ -305,7 +312,7 @@ export default function EventRegistrations() {
                     {reg.member_id && <div style={{ fontSize: '10px', color: '#6b7280', fontFamily: 'monospace' }}>ID: {reg.member_id}</div>}
                   </button>
                 </td>
-                <td><CatBadge cat={reg.registration_category} /></td>
+                <td><CatBadge cat={reg.registration_category} />{reg.member_category&&<div style={{fontSize:12,marginTop:4}}>{planLabel(reg.member_category)}</div>}</td>
                 <td>
                   <span style={{ fontSize: '12px', color: ACCOM_MAP[reg.accommodation_choice]?.color || '#6b7280', fontWeight: 600 }}>
                     {ACCOM_MAP[reg.accommodation_choice]?.label || reg.accommodation_choice || '—'}
@@ -368,7 +375,7 @@ export default function EventRegistrations() {
                 <Row label="Qualification" value={showDetail.qualification} />
                 <Row label="Organization" value={showDetail.organization} />
                 {showDetail.is_member && <Row label="Member ID" value={showDetail.member_id} />}
-                {showDetail.is_member && <Row label="Member Type" value={showDetail.member_category} capitalize />}
+                {showDetail.is_member && <Row label="Member Type" value={planLabel(showDetail.member_category)} />}
               </Section>
 
               {showDetail.custom_responses?.length>0 && <Section title="Additional registration information">{showDetail.custom_responses.map(r=><Row key={r.key} label={r.label} value={typeof r.value==='boolean'?(r.value?'Yes':'No'):r.value}/>)}</Section>}
