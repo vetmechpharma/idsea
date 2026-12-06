@@ -282,6 +282,9 @@ class EventRegistration(BaseModel):
     event_id: str
     custom_responses: List[dict] = Field(default_factory=list)
     delegate_id: Optional[str] = None
+    coupon_code: Optional[str] = ""
+    discount_amount: float = 0
+    complimentary_reason: Optional[str] = ""
     currency: Optional[str] = None
     registration_category_label: Optional[str] = ""
     fee_tier_name: Optional[str] = ""
@@ -2721,6 +2724,7 @@ async def conference_dashboard(event_id: str, admin=Depends(get_current_admin)):
     query = {"event_id": event_id}
     registrations = await db.event_registrations.count_documents(query)
     paid = await db.event_registrations.count_documents({**query, "payment_status": "paid"})
+    complimentary=await db.event_registrations.count_documents({**query,"payment_status":"complimentary"})
     categories = await db.event_registrations.aggregate([{"$match": query},{"$group":{"_id":"$registration_category","count":{"$sum":1}}}]).to_list(None)
     currencies = await db.event_registrations.aggregate([{"$match":query},{"$lookup":{"from":"payments","localField":"id","foreignField":"event_registration_id","as":"payments"}},{"$unwind":"$payments"},{"$match":{"payments.status":"paid"}},{"$group":{"_id":"$payments.currency","amount":{"$sum":"$payments.amount"}}}]).to_list(None)
     member_plan_counts=await db.event_registrations.aggregate([{"$match":{**query,"is_member":True,"member_category":{"$exists":True,"$nin":["",None]}}},{"$group":{"_id":"$member_category","count":{"$sum":1}}}]).to_list(None)
@@ -2730,7 +2734,7 @@ async def conference_dashboard(event_id: str, admin=Depends(get_current_admin)):
     trend = await db.event_registrations.aggregate([{"$match":{**query,"created_at":{"$type":"string"}}},{"$group":{"_id":{"$substrBytes":["$created_at",0,10]},"count":{"$sum":1}}},{"$sort":{"_id":-1}},{"$limit":90}]).to_list(90)
     permissions = (event.get("conference_config") or {}).get("staff_permissions",{}).get(admin["id"],["view","preview","registrations","export"]) if admin.get("role")=="conference_staff" else ["view","preview","registrations","export"]
     return {"member_plan_counts":member_plan_counts,"trend":list(reversed(trend)),"permissions":permissions,"event":public_event_payload(event),"registration_count":registrations,"paid_count":paid,
-        "not_paid_count":registrations-paid,"categories":categories,"payment_totals":currencies,
+        "complimentary_count":complimentary,"not_paid_count":registrations-paid-complimentary,"categories":categories,"payment_totals":currencies,
         "accommodation_count":await db.event_registrations.count_documents({**query,"accommodation_choice":{"$exists":True,"$nin":["","none",None]}}),
         "sponsor_count":await db.sponsors.count_documents(query),
         "certificate_count":await db.certificate_records.count_documents(query),
@@ -3121,11 +3125,22 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
     )
     await db.event_registrations.create_index("public_registration_key",unique=True,partialFilterExpression={"public_registration_key":{"$type":"string"}},name="unique_public_event_registration")
     reg.delegate_id=await allocate_delegate_id(event)
+    reservation=await reserve_event_coupon(event,data,reg.id,email)
+    if reservation:
+        reg.coupon_code=reservation["code"]
+        reg.discount_amount=reservation["amount"]
+        reg.total_amount=round(reg.total_amount-reg.discount_amount,2)
+    if reg.total_amount==0:
+        reg.payment_status="complimentary"
+        reg.payment_mode="waiver"
+        reg.complimentary_reason="Configured event fees or coupon"
     document=reg.model_dump()
     document["public_registration_key"]=event_token_hash(event_id+"\n"+email)
     try:
         await db.event_registrations.insert_one(document)
     except DuplicateKeyError:
+        if reservation:
+            await db.event_coupons.update_one({"_id":reservation["key"],"claims.registration_id":reg.id},{"$inc":{"used":-1},"$pull":{"claims":{"registration_id":reg.id}}})
         raise HTTPException(409,"A registration already exists for this email. Use resume registration.")
 
     # If wants membership, create a pending member application
@@ -3162,6 +3177,117 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
     return {"message": "Registration successful", "registration": result,"event_access_token":payment_token}
 
 
+# Coupons are private event master records. Never return their catalogue publicly.
+def coupon_normalize(code):
+    return str(code or "").strip().upper()
+
+@api_router.get("/admin/events/{event_id}/offers")
+async def get_event_offers(event_id:str,admin=Depends(get_current_admin)):
+    event=await require_event_access(admin,event_id,"registrations")
+    coupons=await db.event_coupons.find({"event_id":event_id},{"_id":0,"claims":0}).sort("created_at",-1).limit(200).to_list(200)
+    groups=await db.event_delegate_groups.find({"event_id":event_id},{"_id":0}).sort("created_at",-1).limit(200).to_list(200)
+    plans=await public_get_membership_plans()
+    return {"event":{"id":event_id,"title":event.get("title"),"categories":(event.get("registration_master") or {}).get("categories",{})},"coupons":coupons,"groups":groups,"membership_plans":plans}
+
+@api_router.post("/admin/events/{event_id}/coupons")
+async def save_event_coupon(event_id:str,data:dict,admin=Depends(get_current_admin)):
+    event=await require_event_access(admin,event_id,"registrations")
+    code=coupon_normalize(data.get("code"))
+    kind=data.get("kind")
+    currency=data.get("currency","INR")
+    amount=event_fee_value(data.get("value"))
+    limit=data.get("usage_limit")
+    categories=data.get("categories",[])
+    plans=data.get("member_plans",[])
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{1,31}",code) or kind not in ("fixed","percent") or currency not in ("INR","USD") or amount<=0 or (kind=="percent" and amount>100) or type(limit) is not int or not 1<=limit<=10000 or type(data.get("enabled",True)) is not bool:
+        raise HTTPException(400,"Invalid coupon settings")
+    keys=set(REGISTRATION_CATEGORY_KEYS)|set((event.get("registration_master") or {}).get("categories",{}))
+    if not isinstance(categories,list) or any(not isinstance(k,str) or k not in keys for k in categories) or not isinstance(plans,list) or any(not isinstance(k,str) for k in plans):
+        raise HTTPException(400,"Invalid coupon eligibility")
+    plan_keys={p["key"] for p in await public_get_membership_plans()}
+    if any(k not in plan_keys for k in plans):
+        raise HTTPException(400,"Unknown membership plan")
+    start=data.get("start_date") or ""
+    end=data.get("end_date") or ""
+    for d in (start,end):
+        if d:
+            try:
+                if datetime.strptime(d,"%Y-%m-%d").date().isoformat()!=d:raise ValueError()
+            except (ValueError,TypeError):
+                raise HTTPException(400,"Invalid coupon dates")
+    if start and end and start>end:
+        raise HTTPException(400,"End date must follow start date")
+    # Code is the stable event-scoped key. Existing usage is never reset by editing.
+    key=event_token_hash(event_id+"\n"+code)
+    settings={"event_id":event_id,"code":code,"kind":kind,"currency":currency,"value":amount,"usage_limit":limit,"categories":list(dict.fromkeys(categories)),"member_plans":list(dict.fromkeys(plans)),"start_date":start,"end_date":end,"enabled":data.get("enabled",True),"updated_at":now_iso(),"updated_by":admin.get("username")}
+    existing=await db.event_coupons.find_one({"_id":key},{"used":1})
+    if existing and existing.get("used",0)>limit:
+        raise HTTPException(400,"Usage limit cannot be below existing redemptions")
+    await db.event_coupons.update_one({"_id":key},{"$set":settings,"$inc":{"revision":1},"$setOnInsert":{"used":0,"claims":[],"created_at":now_iso()}},upsert=True)
+    return {"message":"Coupon saved"}
+
+async def reserve_event_coupon(event,data,registration_id,email):
+    code=coupon_normalize(data.get("coupon_code"))
+    if not code:return None
+    key=event_token_hash(event["id"]+"\n"+code)
+    coupon=await db.event_coupons.find_one({"_id":key,"enabled":True},{"claims":0})
+    today=datetime.now(timezone(timedelta(hours=5,minutes=30))).date().isoformat()
+    if not coupon or coupon.get("currency")!=data["currency"] or (coupon.get("start_date") and today<coupon["start_date"]) or (coupon.get("end_date") and today>coupon["end_date"]) or (coupon.get("categories") and data["registration_category"] not in coupon["categories"]) or (coupon.get("member_plans") and (data["registration_category"]!="member" or data.get("member_category") not in coupon["member_plans"])):
+        raise HTTPException(400,"Coupon is unavailable for this registration")
+    fee=data["registration_fee"]
+    discount=min(fee,event_fee_value(fee*coupon["value"]/100 if coupon["kind"]=="percent" else coupon["value"]))
+    if discount<=0:raise HTTPException(400,"Coupon has no applicable registration fee")
+    claim={"registration_id":registration_id,"email_hash":event_token_hash(email),"amount":discount}
+    reserved=await db.event_coupons.update_one({"_id":key,"revision":coupon["revision"],"enabled":True,"used":{"$lt":coupon["usage_limit"]},"claims.email_hash":{"$ne":claim["email_hash"]}},{"$inc":{"used":1},"$push":{"claims":claim}})
+    if not reserved.modified_count:raise HTTPException(409,"Coupon limit reached, already used, or settings changed. Please retry or remove the code.")
+    return {"key":key,"code":code,"amount":discount}
+
+@api_router.post("/admin/events/{event_id}/complimentary")
+async def create_complimentary_delegate(event_id:str,data:dict,admin=Depends(get_current_admin)):
+    event=await require_event_access(admin,event_id,"registrations")
+    name=str(data.get("name") or "").strip()
+    email=str(data.get("email") or "").strip().lower()
+    phone=str(data.get("phone") or "").strip()
+    reason=str(data.get("reason") or "").strip()
+    category=str(data.get("registration_category") or "non_member")
+    if not name or len(name)>200 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email) or len(email)>254 or not phone or not reason or len(reason)>500 or category=="member":
+        raise HTTPException(400,"Name, email, phone, non-member category and reason are required")
+    if event.get("status") in ("archived","cancelled","completed","past"):
+        raise HTTPException(400,"Event is closed")
+    master=event.get("registration_master") or {}
+    if category not in REGISTRATION_CATEGORY_KEYS and category not in master.get("categories",{}):
+        raise HTTPException(400,"Unknown category")
+    if master.get("categories",{}).get(category,{}).get("enabled") is False:
+        raise HTTPException(400,"Category disabled")
+    if await db.event_registrations.find_one({"event_id":event_id,"email":{"$regex":"^"+re.escape(email)+"$","$options":"i"}}):
+        raise HTTPException(409,"Delegate already registered")
+    reg=EventRegistration(event_id=event_id,delegate_id=await allocate_delegate_id(event),name=name,email=email,phone=phone,registration_category=category,registration_category_label=master.get("categories",{}).get(category,{}).get("label") or category.replace("_"," ").title(),currency="USD" if category=="international" else "INR",payment_status="complimentary",payment_mode="waiver",complimentary_reason=reason)
+    await db.event_registrations.create_index("public_registration_key",unique=True,partialFilterExpression={"public_registration_key":{"$type":"string"}},name="unique_public_event_registration")
+    try:
+        await db.event_registrations.insert_one({**reg.model_dump(),"public_registration_key":event_token_hash(event_id+"\n"+email),"complimentary_approved_by":admin.get("username"),"complimentary_approved_at":now_iso()})
+    except DuplicateKeyError:
+        raise HTTPException(409,"Delegate already registered")
+    return {"registration":reg.model_dump()}
+
+@api_router.post("/admin/events/{event_id}/groups")
+async def create_delegate_group(event_id:str,data:dict,admin=Depends(get_current_admin)):
+    await require_event_access(admin,event_id,"registrations")
+    name=str(data.get("name") or "").strip()
+    ids=data.get("registration_ids",[])
+    if not name or len(name)>150 or not isinstance(ids,list) or any(not isinstance(i,str) for i in ids) or not 2<=len(set(ids))<=50:
+        raise HTTPException(400,"Group name and 2–50 existing delegates required")
+    ids=list(dict.fromkeys(ids))
+    if await db.event_registrations.count_documents({"event_id":event_id,"id":{"$in":ids}})!=len(ids):
+        raise HTTPException(400,"All group members must belong to this event")
+    # Unique multikey index prevents a delegate joining two groups in the same event.
+    await db.event_delegate_groups.create_index([("event_id",1),("registration_ids",1)],unique=True,name="unique_event_group_members")
+    group={"id":str(uuid.uuid4()),"event_id":event_id,"name":name,"registration_ids":ids,"created_by":admin.get("username"),"created_at":now_iso()}
+    try:
+        await db.event_delegate_groups.insert_one(dict(group))
+    except DuplicateKeyError:
+        raise HTTPException(409,"One or more delegates already belong to a group")
+    return group
+
 async def allocate_delegate_id(event):
     # Scoped sequence; never reset a counter when prefix or padding changes.
     master=event.get("registration_master") or {}
@@ -3182,7 +3308,8 @@ async def get_delegate_profile(event_id:str,reg_id:str,admin=Depends(get_current
     certificates=await db.certificate_records.find({"event_id":event_id,"registration_id":reg_id},{"_id":0,"cert_id":1,"type":1,"issued_date":1}).sort("issued_date",-1).limit(100).to_list(100)
     communications=await db.event_delegate_activity.find({"event_id":event_id,"registration_id":reg_id},{"_id":0,"action":1,"channel":1,"status":1,"actor":1,"created_at":1}).sort("created_at",-1).limit(100).to_list(100)
     plan=await db.membership_plans.find_one({"key":reg.get("member_category")},{"_id":0,"label":1}) if reg.get("member_category") else None
-    return {"event":{"id":event_id,"title":event.get("title"),"date":event.get("date"),"venue":event.get("venue")},"registration":reg,"payments":payments,"certificates":certificates,"communications":communications,"member_plan_label":(plan or {}).get("label") or reg.get("member_category",""),"can_assign_id":admin.get("role")!="conference_staff"}
+    group=await db.event_delegate_groups.find_one({"event_id":event_id,"registration_ids":reg_id},{"_id":0,"id":1,"name":1})
+    return {"group":group,"event":{"id":event_id,"title":event.get("title"),"date":event.get("date"),"venue":event.get("venue")},"registration":reg,"payments":payments,"certificates":certificates,"communications":communications,"member_plan_label":(plan or {}).get("label") or reg.get("member_category",""),"can_assign_id":admin.get("role")!="conference_staff"}
 
 @api_router.post("/admin/events/{event_id}/delegates/{reg_id}/assign-id")
 async def assign_legacy_delegate_id(event_id:str,reg_id:str,admin=Depends(get_current_admin)):
@@ -3879,7 +4006,7 @@ async def validate_event_payment(registration_id,email,currency,amount,access_to
     if not registration or str(registration.get("email") or "").strip().lower()!=str(email or "").strip().lower():
         raise HTTPException(404,"Registration not found")
     await require_event_token(access_token,registration["event_id"],"payment",registration_id)
-    if registration.get("payment_status") in ("paid","verification_pending","refunded"):
+    if registration.get("payment_status") in ("paid","verification_pending","refunded","complimentary"):
         raise HTTPException(409,"Registration payment is already processed or awaiting verification")
     expected_currency=registration.get("currency") or ("USD" if registration.get("registration_category")=="international" else "INR")
     expected=event_fee_value(registration.get("total_amount",0))
