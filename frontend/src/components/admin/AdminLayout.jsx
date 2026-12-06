@@ -109,9 +109,9 @@ export default function AdminLayout() {
   );
 
   return (
-    <div style={{ display: 'flex', background: '#f4f6f9', minHeight: '100vh' }}>
+    <div className="idsea-admin-shell" style={{ display: 'flex', background: '#f4f6f9', minHeight: '100vh' }}>
       {/* Desktop Sidebar */}
-      <aside style={{
+      <aside className="idsea-admin-sidebar" style={{
         width: '260px', background: '#0c3c60', color: 'white',
         position: 'fixed', top: 0, left: 0, bottom: 0,
         zIndex: 50, display: 'flex', flexDirection: 'column'
@@ -127,7 +127,7 @@ export default function AdminLayout() {
         />
       )}
       {mobileOpen && (
-        <aside style={{
+        <aside className="idsea-admin-mobile-sidebar" style={{
           position: 'fixed', top: 0, left: 0, bottom: 0,
           width: '260px', background: '#0c3c60', zIndex: 70,
           display: 'flex', flexDirection: 'column'
@@ -143,9 +143,9 @@ export default function AdminLayout() {
       )}
 
       {/* Main Content */}
-      <main style={{ marginLeft: '260px', flex: 1, minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
+      <main className="idsea-admin-main" style={{ marginLeft: '260px', flex: 1, minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
         {/* Topbar */}
-        <header style={{
+        <header className="idsea-admin-topbar" style={{
           background: 'white', padding: '0 24px', height: '64px',
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           boxShadow: '0 2px 5px rgba(0,0,0,0.08)', position: 'sticky', top: 0, zIndex: 40
@@ -163,7 +163,7 @@ export default function AdminLayout() {
             </h3>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <span style={{ fontSize: '13px', color: '#64748b', fontFamily: 'Inter, sans-serif' }}>Welcome, {admin?.username}</span>
+            <span className="idsea-admin-welcome" style={{ fontSize: '13px', color: '#64748b', fontFamily: 'Inter, sans-serif' }}>Welcome, {admin?.username}</span>
             <div style={{
               width: '36px', height: '36px', borderRadius: '50%',
               background: '#0c3c60', color: 'white',
@@ -175,7 +175,7 @@ export default function AdminLayout() {
           </div>
         </header>
 
-        <div style={{ flex: 1, padding: '24px', background: '#f4f6f9' }}>
+        <div className="idsea-admin-content" style={{ flex: 1, padding: '24px', background: '#f4f6f9' }}>
           <Outlet />
         </div>
       </main>
