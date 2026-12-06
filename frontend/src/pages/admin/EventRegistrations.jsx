@@ -205,7 +205,7 @@ export default function EventRegistrations() {
   };
 
   return (
-    <div data-testid="event-registrations-page">
+    <div data-testid="event-registrations-page" className="conference-admin-page">
       {toast && <div className="toast-success">{toast}</div>}
 
       {/* Header */}
@@ -216,7 +216,7 @@ export default function EventRegistrations() {
             <h1 style={{ fontFamily: 'Poppins', fontSize: '22px', fontWeight: 800, color: '#0c3c60', margin: 0 }} data-testid="registrations-title">{event?.title}</h1>
             <p style={{ fontSize: '13px', color: '#6b7280', marginTop: '4px' }}>{event?.date}{event?.end_date ? ` — ${event.end_date}` : ''} | {event?.venue}</p>
           </div>
-          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+          <div className="conference-toolbar">
             <button onClick={() => setManualModal(true)} className="btn-primary" style={{ fontSize: '12px', padding: '8px 14px' }} data-testid="manual-register-btn"><Plus size={13} /> Register Participant</button>
             <button onClick={() => downloadFile(`${API}/admin/events/${eventId}/registrations/export`, 'registrations.xlsx')} className="btn-secondary" style={{ fontSize: '12px', padding: '8px 12px' }} data-testid="export-excel"><Download size={13} /> Excel</button>
             <button onClick={() => downloadFile(`${API}/admin/events/${eventId}/registrations/export/pdf`, 'registrations.pdf')} className="btn-secondary" style={{ fontSize: '12px', padding: '8px 12px' }} data-testid="export-pdf"><FileText size={13} /> PDF</button>
@@ -228,7 +228,7 @@ export default function EventRegistrations() {
       </div>
 
       {/* Stats */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '10px', marginBottom: '16px' }}>
+      <div className="conference-registration-kpis">
         {[
           { label: 'Total', value: stats.total, color: '#0c3c60', bg: '#f0f9ff' },
           { label: 'Paid', value: stats.paid, color: '#1e7a4d', bg: '#f0fdf4' },
@@ -287,7 +287,7 @@ export default function EventRegistrations() {
       </div>
 
       {/* Table */}
-      <div style={{ overflowX: 'auto', background: 'white', borderRadius: '12px', border: '1px solid #e5e7eb' }}>
+      <div className="conference-table-scroll" role="region" aria-label="Event registrations, horizontally scrollable" tabIndex={0} style={{ overflowX: 'auto', background: 'white', borderRadius: '12px', border: '1px solid #e5e7eb' }}>
         <table className="admin-table" data-testid="registrations-table" style={{ minWidth: '900px' }}>
           <thead><tr>
             <th style={{ width: '40px' }}>#</th><th>Participant</th><th>Category</th><th>Accommodation</th><th>Room</th><th style={{ textAlign: 'right' }}>Amount (₹)</th><th>Payment</th><th>Actions</th>
@@ -347,7 +347,7 @@ export default function EventRegistrations() {
       {/* ========== DETAIL MODAL ========== */}
       {showDetail && (
         <div className="modal-overlay" onClick={() => setShowDetail(null)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '620px', maxHeight: '90vh', overflowY: 'auto', padding: 0 }} data-testid="detail-modal">
+          <div className="modal-content conference-registration-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: '620px', maxHeight: '90vh', overflowY: 'auto', padding: 0 }} data-testid="detail-modal">
             <div style={{ padding: '20px 24px', borderBottom: '1px solid #e5e7eb', display: 'flex', justifyContent: 'space-between', alignItems: 'center', position: 'sticky', top: 0, background: 'white', zIndex: 1 }}>
               <h3 style={{ fontFamily: 'Poppins', fontSize: '17px', fontWeight: 700, color: '#0c3c60', margin: 0 }}>Registration Details</h3>
               <button onClick={() => setShowDetail(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#9ca3af' }}><X size={20} /></button>
@@ -479,7 +479,7 @@ export default function EventRegistrations() {
       {/* ========== ACCOMMODATION MODAL ========== */}
       {selectedReg && (
         <div className="modal-overlay" onClick={() => setSelectedReg(null)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }} data-testid="accom-modal">
+          <div className="modal-content conference-registration-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }} data-testid="accom-modal">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
               <h3 style={{ fontFamily: 'Poppins', fontSize: '17px', fontWeight: 700, color: '#0c3c60', margin: 0 }}>Assign Accommodation</h3>
               <button onClick={() => setSelectedReg(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#9ca3af' }}><X size={20} /></button>
@@ -506,7 +506,7 @@ export default function EventRegistrations() {
       {/* ========== EDIT MODAL ========== */}
       {editModal && (
         <div className="modal-overlay" onClick={() => setEditModal(null)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '660px', maxHeight: '90vh', overflowY: 'auto' }} data-testid="edit-reg-modal">
+          <div className="modal-content conference-registration-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: '660px', maxHeight: '90vh', overflowY: 'auto' }} data-testid="edit-reg-modal">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
               <h3 style={{ fontFamily: 'Poppins', fontSize: '17px', fontWeight: 700, color: '#0c3c60', margin: 0 }}>Edit Registration</h3>
               <button onClick={() => setEditModal(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#9ca3af' }}><X size={20} /></button>
@@ -565,7 +565,7 @@ export default function EventRegistrations() {
       {/* ========== MANUAL REGISTRATION MODAL ========== */}
       {manualModal && (
         <div className="modal-overlay" onClick={() => { setManualModal(false); setSelectingMember(false); setMemberSearch(''); setMemberResults([]); }}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '660px', maxHeight: '90vh', overflowY: 'auto' }} data-testid="manual-reg-modal">
+          <div className="modal-content conference-registration-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: '660px', maxHeight: '90vh', overflowY: 'auto' }} data-testid="manual-reg-modal">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
               <h3 style={{ fontFamily: 'Poppins', fontSize: '17px', fontWeight: 700, color: '#0c3c60', margin: 0 }}>Register Participant</h3>
               <button onClick={() => { setManualModal(false); setSelectingMember(false); setMemberSearch(''); setMemberResults([]); }} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#9ca3af' }}><X size={20} /></button>
