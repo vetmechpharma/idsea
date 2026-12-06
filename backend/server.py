@@ -2964,12 +2964,16 @@ async def request_event_verification(event_id:str,data:dict,background_tasks:Bac
     purpose=data.get("purpose")
     email=str(data.get("email") or "").strip().lower()
     mid=str(data.get("membership_id") or "").strip()
-    if purpose not in ("member","recovery") or len(email)>254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email) or len(mid)>100 or (purpose=="member" and not mid):
+    if purpose not in ("member","recovery","waitlist") or len(email)>254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email) or len(mid)>100 or (purpose=="member" and not mid):
         raise HTTPException(400,"Enter valid verification details")
     event=await db.events.find_one(event_public_query(event_id),{"_id":0,"id":1,"title":1,"status":1,"registration_enabled":1,"is_visible":1,"conference_config":1,"date":1})
-    if not event or (purpose=="member" and not event_registration_open(event)):
+    if not event or (purpose in ("member","waitlist") and not event_registration_open(event)):
         raise HTTPException(404,"Event unavailable")
     event_id=event["id"]
+    if purpose=="waitlist":
+        capacity=await capacity_snapshot(event_id)
+        if not capacity["full"] or not capacity["waitlist_enabled"]:
+            raise HTTPException(409,"Waiting list is not currently available")
     await event_verification_indexes()
     now=datetime.now(timezone.utc)
     # One atomic fixed-window counter per email and a global per-minute limit.
@@ -2981,6 +2985,8 @@ async def request_event_verification(event_id:str,data:dict,background_tasks:Bac
     email_query={"$regex":"^"+re.escape(email)+"$","$options":"i"}
     if purpose=="member":
         entity=await db.members.find_one({"membership_id":mid,"email":email_query,"status":"approved"},{"_id":0,"id":1,"email":1})
+    elif purpose=="waitlist":
+        entity={"id":event_token_hash(event_id+"\n"+email),"email":email}
     else:
         matches=await db.event_registrations.find({"event_id":event_id,"email":email_query},{"_id":0,"id":1,"email":1}).limit(2).to_list(2)
         entity=matches[0] if len(matches)==1 else None
@@ -2996,7 +3002,7 @@ async def request_event_verification(event_id:str,data:dict,background_tasks:Bac
             # Do not use membership CC or email logs for security codes.
             await asyncio.to_thread(send_email_smtp,[entity["email"]],"IDSEA event verification code",f"<p>Your IDSEA verification code is <strong>{code}</strong>.</p><p>Valid for 10 minutes. Do not share this code.</p>",settings)
         background_tasks.add_task(deliver)
-    return {"challenge":challenge,"message":"If the details match an existing record, a verification code will be sent to the registered email."}
+    return {"challenge":challenge,"message":"A verification code will be sent to the email address." if purpose=="waitlist" else "If the details match an existing record, a verification code will be sent to the registered email."}
 
 @api_router.post("/public/events/{event_id}/verification/confirm")
 async def confirm_event_verification(event_id:str,data:dict):
@@ -3022,6 +3028,8 @@ async def confirm_event_verification(event_id:str,data:dict):
             raise HTTPException(400,"Membership unavailable")
         token=await issue_event_access(event_id,"member",member["id"])
         return {"member":member,"token":token}
+    if record["purpose"]=="waitlist":
+        return {"token":await issue_event_access(event_id,"waitlist",record["entity_id"])}
     registration=await db.event_registrations.find_one({"id":record["entity_id"],"event_id":event_id},{"_id":0,"id":1,"name":1,"email":1,"phone":1,"registration_category":1,"registration_category_label":1,"delegate_id":1,"registration_fee":1,"total_amount":1,"currency":1,"payment_status":1})
     if not registration:
         raise HTTPException(404,"Registration unavailable")
@@ -7825,6 +7833,7 @@ async def public_event_waitlist(event_id:str,data:dict):
     phone=str(data.get("phone") or "").strip()
     if not name or len(name)>150 or len(email)>254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email) or not re.fullmatch(r"[+0-9 ()-]{7,25}",phone):
         raise HTTPException(400,"Enter your name, valid email and phone")
+    await require_event_token(data.get("waitlist_token"),event_id,"waitlist",event_token_hash(event_id+"\n"+email))
     async with capacity_guard(event_id):
         info=await capacity_snapshot(event_id)
         if not info["full"] or not info["waitlist_enabled"]:
