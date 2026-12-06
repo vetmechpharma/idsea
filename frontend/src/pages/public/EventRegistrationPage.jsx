@@ -39,6 +39,7 @@ export default function EventRegistrationPage() {
   const [info, setInfo] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [waitForm,setWaitForm]=useState({name:'',email:'',phone:''}),[waitResult,setWaitResult]=useState(''),[waitBusy,setWaitBusy]=useState(false);
   const [step, setStep] = useState(0);
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -295,7 +296,7 @@ export default function EventRegistrationPage() {
       const serverTotal = reg?.total_amount ?? totalAmount;
       if (serverTotal > 0) setStep(5);
       else setSubmitted(true);
-    } catch (e) { setError(e.response?.data?.detail || 'Registration failed'); }
+    } catch (e) { const message=e.response?.data?.detail || 'Registration failed'; setError(message); if(message==='Event capacity reached. Join the waiting list if enabled.'){setInfo(old=>({...old,capacity:{...old?.capacity,full:true}})); try{const r=await axios.get(API+'/public/events/'+eventId+'/registration-info');setInfo(r.data)}catch{}} }
     setSubmitting(false);
   };
 
@@ -321,6 +322,17 @@ export default function EventRegistrationPage() {
       <h2>Existing registration</h2><p>{recovered.name}</p>{recovered.delegate_id&&<p><strong>Delegate ID: {recovered.delegate_id}</strong></p>}<p>Payment status: {recovered.payment_status}</p><p>Saved amount: {recovered.currency||(recovered.registration_category==='international'?'USD':'INR')} {recovered.total_amount}</p>
       {['pending','rejected'].includes(recovered.payment_status)&&recovered.total_amount>0?<><p style={{fontSize:13,color:'#92400e'}}>If you have already paid or money was debited, contact IDSEA before retrying.</p><PaymentPage amount={recovered.total_amount} name={recovered.name} email={recovered.email} phone={recovered.phone} purpose="event_registration" eventRegistrationId={recovered.id} eventAccessToken={eventAccessToken} currency={recovered.currency||(recovered.registration_category==='international'?'USD':'INR')} isInternational={(recovered.currency||(recovered.registration_category==='international'?'USD':'INR'))==='USD'} onSuccess={method=>setRecovered(r=>({...r,payment_status:method==='razorpay'?'paid':'verification_pending'}))} onCancel={()=>setRecovered(null)}/></>:<p>No further payment is available for this registration at present.</p>}
       </>}
+    </div></div><PublicFooter/></div>
+  );
+
+  if (!submitted && (info?.capacity?.full || error==='Event capacity reached. Join the waiting list if enabled.')) return (
+    <div style={{background:'#f8fafc',minHeight:'100vh'}}><PublicNavbar/><div style={{maxWidth:600,margin:'0 auto',padding:'180px 16px 50px'}}><div className="admin-card">
+      <h2 style={{color:'#0c3c60'}}>Registration capacity reached</h2><p>{info?.title}</p><p>No seat or payment is confirmed by a waiting-list request.</p>
+      {info?.capacity?.waitlist_enabled ? (waitResult?<p role="status">{waitResult}</p>:<form onSubmit={async e=>{e.preventDefault();setWaitBusy(true);setError('');try{const r=await axios.post(API+'/public/events/'+eventId+'/waiting-list',waitForm);setWaitResult(r.data.message)}catch(e){setError(e.response?.data?.detail||'Unable to join waiting list')}finally{setWaitBusy(false)}}}>
+      {['name','email','phone'].map(k=><label key={k} style={{display:'block',margin:'10px 0',textTransform:'capitalize'}}>{k}<input className="form-input" required type={k==='email'?'email':k==='phone'?'tel':'text'} maxLength={k==='email'?254:k==='phone'?25:150} value={waitForm[k]} onChange={e=>setWaitForm(old=>({...old,[k]:e.target.value}))}/></label>)}
+      <button className="btn-primary" disabled={waitBusy}>{waitBusy?'Submitting…':'Join waiting list'}</button></form>):<p>Waiting list may not be enabled. Refresh to check current availability or contact IDSEA.</p>}
+      {error&&<p role="alert" style={{color:'#b91c1c'}}>{error}</p>}
+      <div style={{display:'flex',gap:8,flexWrap:'wrap',marginTop:16}}><button type="button" className="btn-secondary" onClick={()=>setRecovery(true)}>Resume existing registration</button><button type="button" className="btn-secondary" onClick={()=>window.location.reload()}>Refresh availability</button><Link to="/events" className="btn-secondary">Back to Events</Link></div>
     </div></div><PublicFooter/></div>
   );
 
