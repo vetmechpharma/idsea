@@ -371,6 +371,7 @@ export default function EventRegistrations() {
                 {showDetail.is_member && <Row label="Member Type" value={showDetail.member_category} capitalize />}
               </Section>
 
+              {showDetail.custom_responses?.length>0 && <Section title="Additional registration information">{showDetail.custom_responses.map(r=><Row key={r.key} label={r.label} value={typeof r.value==='boolean'?(r.value?'Yes':'No'):r.value}/>)}</Section>}
               {/* Address */}
               {(showDetail.address_line1 || showDetail.address_state) && (
                 <Section title="Address">
