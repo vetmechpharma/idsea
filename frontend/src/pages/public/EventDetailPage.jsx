@@ -155,6 +155,7 @@ export default function EventDetailPage({preview=false}) {
   const config = event.conference_config || {};
   const modules = config.modules || {};
   const imgSrc = resolveUrl(event.image_url);
+  const mobileBanner = resolveUrl(config.mobile_banner);
   const brochureSrc = resolveUrl(event.brochure_url);
   const galleryImages = details.gallery_images || [];
   const themes = (details.themes || []).filter(t => t.trim());
@@ -174,21 +175,25 @@ export default function EventDetailPage({preview=false}) {
   const sightseeingPlaces = details.sightseeing_places || [];
   const weather = details.weather || '';
   const howToReach = details.how_to_reach || '';
+  const structured = {"@context":"https://schema.org","@type":"Event",name:event.title,url:`https://idsea.in/events/${encodeURIComponent(config.slug || event.id)}`,description:config.seo_description || event.description?.replace(/<[^>]*>/g, "") || event.title,...(event.date?{startDate:event.date}:{}),...(event.end_date?{endDate:event.end_date}:{}),...(event.venue && config.mode!=="virtual"?{location:{"@type":"Place",name:event.venue}}:{}),organizer:{"@type":"Organization",name:config.organizer||"IDSEA"},...(imgSrc?{image:[resolveUrl(config.og_image||event.image_url)]}:{})};
   const hasVenueSection = modules.travel !== false && (venueInfo.address || venueInfo.map_embed_url || howToReach || weather || sightseeingPlaces.length > 0);
 
   return (
     <div data-testid="event-detail-page" style={{ background: '#f8fafc' }}>
-      <SEOHead page="events" noIndex={preview} preferFallback fallback={{ title: config.seo_title || `${event.title} | IDSEA`, description: config.seo_description || event.description?.replace(/<[^>]*>/g, '').slice(0, 160), keywords: config.seo_keywords, ogTitle: config.og_title, ogDescription: config.og_description, ogImage: resolveUrl(config.og_image || event.image_url), canonical: `${window.location.origin}/events/${config.slug || event.id}` }} />
+      <SEOHead page="events" noIndex={preview} structuredData={preview?null:structured} preferFallback fallback={{ title: config.seo_title || `${event.title} | IDSEA`, description: config.seo_description || event.description?.replace(/<[^>]*>/g, '').slice(0, 160), keywords: config.seo_keywords, ogTitle: config.og_title, ogDescription: config.og_description, ogImage: resolveUrl(config.og_image || event.image_url), canonical: `https://idsea.in/events/${encodeURIComponent(config.slug || event.id)}` }} />
       {preview ? <div style={{padding:16,background:"#fef3c7",color:"#92400e"}}>Private draft preview · Registration disabled</div> : <PublicNavbar />}
 
       {/* ═══ HERO BANNER ═══ */}
       <div data-testid="event-hero" style={{ position: 'relative', minHeight: '75vh', display: 'flex', alignItems: 'center', overflow: 'hidden' }}>
         <div style={{ position: 'absolute', inset: 0, background: config.accent_color || '#0c3c60', zIndex: 0 }} />
+        <div className={mobileBanner ? 'conference-desktop-banner has-mobile-banner' : 'conference-desktop-banner'}>
         {galleryImages.length > 0 ? (
           <GallerySlider images={galleryImages} />
         ) : imgSrc ? (
           <div style={{ position: 'absolute', inset: 0, zIndex: 1, backgroundImage: `url(${imgSrc})`, backgroundSize: 'cover', backgroundPosition: 'center', opacity: 0.3 }} />
         ) : null}
+        </div>
+        {mobileBanner && <img className="conference-mobile-banner" src={mobileBanner} alt="" />}
         <div style={{ position: 'absolute', inset: 0, zIndex: 2, background: 'linear-gradient(180deg, rgba(12,60,96,0.55) 0%, rgba(12,60,96,0.92) 70%, rgba(12,60,96,0.98) 100%)' }} />
         <div style={{ maxWidth: '1100px', margin: '0 auto', padding: '180px 16px 70px', position: 'relative', zIndex: 3, width: '100%', textAlign: 'center', boxSizing: 'border-box' }}>
           <div style={{ display: 'inline-flex', gap: '8px', marginBottom: '20px', flexWrap: 'wrap', justifyContent: 'center' }}>
