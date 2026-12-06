@@ -8,7 +8,7 @@ import PublicNavbar from '../../components/public/PublicNavbar';
 import PublicFooter from '../../components/public/PublicFooter';
 import SponsorCarousel from '../../components/SponsorCarousel';
 import HomepagePopup from '../../components/HomepagePopup';
-import { Calendar, Users, BookOpen, ArrowRight, Award, FlaskConical, ChevronLeft, ChevronRight, GraduationCap, Briefcase, Building2, Globe } from 'lucide-react';
+import { Calendar, Users, BookOpen, ArrowRight, Award, FlaskConical, ChevronLeft, ChevronRight } from 'lucide-react';
 import SEOHead from '../../components/SEOHead';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
@@ -77,6 +77,7 @@ export default function HomePage() {
   const [executive, setExecutive] = useState([]);
   const [sliders, setSliders] = useState(null);
   const [plans, setPlans] = useState([]);
+  const [planLoadState,setPlanLoadState]=useState('loading');
   const [pc, setPc] = useState(null);
   const [memberStats, setMemberStats] = useState(null);
 
@@ -88,7 +89,7 @@ export default function HomePage() {
     axios.get(`${API}/public/executive`).then(r => setExecutive(r.data.slice(0, 3))).catch(() => {});
     axios.get(`${API}/public/sliders`).then(r => setSliders(r.data)).catch(() => {});
     axios.get(`${API}/public/page-content/home`).then(r => setPc(r.data)).catch(() => {});
-    axios.get(`${API}/public/membership-plans`).then(r => setPlans(r.data)).catch(() => {});
+    axios.get(`${API}/public/membership-plans`).then(r => {setPlans(Array.isArray(r.data)?r.data:[]);setPlanLoadState('loaded');}).catch(() => setPlanLoadState('error'));
   }, []);
 
   const sliderSettings = {
@@ -238,11 +239,8 @@ export default function HomePage() {
             <p className="section-subtitle">{pc?.membership_subtitle || "Join IDSEA and be part of India's premier dairy science community"}</p>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '20px' }}>
-            {(plans.length > 0 ? plans : [
-              { label: 'Academic Member', key: 'academic', fee_inr: 3100, fee_usd: 50, description: 'For scientists, researchers, academicians, and educators', features: ['Regular newsletters', 'Event discounts', 'Journal access', 'Technical sessions'] },
-              { label: 'Entrepreneur Member', key: 'entrepreneur', fee_inr: 5100, fee_usd: 75, description: 'For dairy entrepreneurs, startups, MSMEs, and FPOs', features: ['All Academic benefits', 'Business networking', 'Industry interactions', 'Capacity building'] },
-              { label: 'Corporate Member', key: 'corporate', fee_inr: 25100, fee_usd: 200, description: 'For dairy corporates, cooperatives, and institutional bodies', features: ['All Entrepreneur benefits', 'Priority participation', 'Advisory committee seat', 'Sponsor events'] },
-            ]).map((plan, idx) => {
+            {plans.length===0 && <p style={{color:'#64748b',textAlign:'center'}}>{planLoadState==='loading'?'Loading membership plans…':planLoadState==='error'?'Membership plans are temporarily unavailable. Please try again.':'No membership plans are currently available.'}</p>}
+            {plans.map((plan, idx) => {
               const color = PLAN_COLORS[idx % PLAN_COLORS.length];
               const bg = PLAN_BGS[idx % PLAN_BGS.length];
               const feeStr = plan.key === 'international' ? `$${plan.fee_usd}` : `\u20B9${(plan.fee_inr || 0).toLocaleString()}`;
@@ -393,14 +391,10 @@ export default function HomePage() {
 
             {/* Category Cards */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '16px', maxWidth: '1000px', margin: '0 auto' }}>
-              {[
-                { key: 'academic', label: 'Academic', icon: GraduationCap, color: '#2563eb', bg: '#eff6ff', border: '#bfdbfe' },
-                { key: 'entrepreneur', label: 'Entrepreneur', icon: Briefcase, color: '#059669', bg: '#ecfdf5', border: '#a7f3d0' },
-                { key: 'corporate', label: 'Corporate', icon: Building2, color: '#7c3aed', bg: '#f5f3ff', border: '#c4b5fd' },
-                { key: 'international', label: 'International', icon: Globe, color: '#dc2626', bg: '#fef2f2', border: '#fecaca' },
-                { key: 'students_membership', altKey: 'student', label: 'Student', icon: GraduationCap, color: '#ec4899', bg: '#fdf2f8', border: '#f9a8d4' },
-              ].map(cat => {
-                const count = (memberStats.categories[cat.key] || 0) + (cat.altKey ? (memberStats.categories[cat.altKey] || 0) : 0);
+              {[...new Set([...plans.map(p=>p.key), ...Object.keys(memberStats.categories||{})])].map((key,idx) => {
+                const colors=['#2563eb','#059669','#7c3aed','#dc2626','#ec4899','#0f766e'];
+                const cat={key,label:plans.find(p=>p.key===key)?.label||memberStats.category_labels?.[key]||key.replace(/_/g,' '),icon:Users,color:colors[idx%colors.length],bg:PLAN_BGS[idx%PLAN_BGS.length],border:'#e2e8f0'};
+                const count=memberStats.categories?.[key]||0;
                 const Icon = cat.icon;
                 return (
                   <div key={cat.key} data-testid={`stat-${cat.key}`} style={{

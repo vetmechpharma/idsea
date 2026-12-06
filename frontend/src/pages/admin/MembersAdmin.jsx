@@ -14,7 +14,7 @@ const STATES = ['', 'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Ch
 
 const emptyAddr = { line1: '', line2: '', line3: '', state: '', district: '', pincode: '' };
 const initForm = {
-  prefix: '', name: '', email: '', phone: '', alternate_phone: '', qualification: '', specialization: '', organization: '',
+  prefix: '', name: '', email: '', phone: '', alternate_phone: '', qualification: '', specialization: '', organization: '', farm_name: '',
   permanent_address: { ...emptyAddr }, contact_address: { ...emptyAddr }, contact_same_as_permanent: false,
   state: '', photo_url: '', membership_type: 'academic', payment_status: 'pending', membership_id: ''
 };
@@ -38,6 +38,8 @@ export default function MembersAdmin() {
   const [showModal, setShowModal] = useState(false);
   const [editMember, setEditMember] = useState(null);
   const [form, setForm] = useState(initForm);
+  const farmerProfile=(key)=> (membershipPlans.find(p=>p.key===key)?.form_profile||(key==='farmer'?'farmer':'standard'))==='farmer';
+  const isFarmer=farmerProfile(form.membership_type);
   const [toast, setToast] = useState('');
   const [detailModal, setDetailModal] = useState(null);
   const [emailModal, setEmailModal] = useState(null);
@@ -80,7 +82,7 @@ export default function MembersAdmin() {
     setEditMember(m);
     setForm({
       prefix: m.prefix || '', name: m.name, email: m.email, phone: m.phone || '', alternate_phone: m.alternate_phone || '',
-      qualification: m.qualification || '', specialization: m.specialization || '', organization: m.organization || '',
+      qualification: m.qualification || '', specialization: m.specialization || '', organization: m.organization || '', farm_name:m.farm_name||'',
       permanent_address: m.permanent_address || { ...emptyAddr },
       contact_address: m.contact_address || { ...emptyAddr },
       contact_same_as_permanent: m.contact_same_as_permanent || false,
@@ -92,6 +94,7 @@ export default function MembersAdmin() {
   const handleSave = async () => {
     try {
       const payload = { ...form };
+      if(isFarmer){if(!['Mr.','Mrs.','Ms.'].includes(payload.prefix))payload.prefix='Mr.';payload.farm_name=(payload.farm_name||'').trim();if(!editMember){payload.qualification='';payload.specialization='';payload.organization='';}}
       if (form.contact_same_as_permanent) payload.contact_address = { ...form.permanent_address };
       payload.state = form.permanent_address?.state || form.state;
       if (editMember) {
@@ -303,7 +306,7 @@ export default function MembersAdmin() {
                       </div>
                     </td>
                     <td><span className={`badge badge-${m.membership_type}`}>{m.membership_type}</span></td>
-                    <td style={{ fontSize: '13px', color: '#6b7280', maxWidth: '160px' }}>{m.organization || '-'}</td>
+                    <td style={{ fontSize: '13px', color: '#6b7280', maxWidth: '160px' }}>{m.farm_name || m.organization || '-'}</td>
                     <td style={{ fontSize: '13px', color: '#6b7280' }}>{m.state || m.permanent_address?.state || '-'}</td>
                     <td><span className={`badge badge-${m.payment_status}`}>{m.payment_status}</span></td>
                     <td>{statusBadge(m.status)}</td>
@@ -396,9 +399,7 @@ export default function MembersAdmin() {
               {[
                 ['Membership Type', planOptions(detailModal.membership_type).find(p => p.value === detailModal.membership_type)?.label || detailModal.membership_type],
                  ['Validity', detailModal.validity_end ? `${detailModal.validity_start ? new Date(detailModal.validity_start).toLocaleDateString('en-IN') + ' - ' : ''}${new Date(detailModal.validity_end).toLocaleDateString('en-IN')}` : 'Not set / Lifetime'],
-                ['Qualification', detailModal.qualification],
-                ['Specialization', detailModal.specialization],
-                ['Organization', detailModal.organization],
+                ...((detailModal.application_form_profile==='farmer'||farmerProfile(detailModal.membership_type))?[['Farm Name',detailModal.farm_name||'Not provided']]:[['Qualification',detailModal.qualification],['Specialization',detailModal.specialization],['Organization',detailModal.organization]]),
                 ['Payment Status', detailModal.payment_status],
                 ['Joined', detailModal.join_date],
                 ...(['student','students_membership'].includes(detailModal.membership_type) ? [
@@ -462,7 +463,7 @@ export default function MembersAdmin() {
             <div style={{ display: 'grid', gridTemplateColumns: '100px 1fr', gap: '10px', marginBottom: '12px' }}>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Prefix</label>
                 <select value={form.prefix} onChange={e => setForm({ ...form, prefix: e.target.value })} className="form-select" data-testid="prefix-select">
-                  {PREFIXES.map(p => <option key={p} value={p}>{p || 'None'}</option>)}
+                  {(isFarmer?['Mr.','Mrs.','Ms.']:PREFIXES).map(p => <option key={p} value={p}>{p || 'None'}</option>)}
                 </select>
               </div>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Full Name *</label><input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} className="form-input" required data-testid="member-name" /></div>
@@ -471,9 +472,9 @@ export default function MembersAdmin() {
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Email *</label><input type="email" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} className="form-input" required /></div>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Phone</label><PhoneInput value={form.phone} onChange={(val) => setForm(f=>({ ...f, phone: val || '' }))} testId="member-phone" /></div>
               <div className="form-group" style={{margin:0}}><label className="form-label">Alternate Phone (optional)</label><PhoneInput value={form.alternate_phone} onChange={val=>setForm(f=>({...f,alternate_phone:val||''}))} testId="member-alternate-phone"/></div>
-              <div className="form-group" style={{ margin: 0 }}><label className="form-label">Qualification</label><input value={form.qualification} onChange={e => setForm({ ...form, qualification: e.target.value })} className="form-input" /></div>
+              {isFarmer?<div className="form-group" style={{margin:0,gridColumn:'1 / -1'}}><label className="form-label">Farm Name (optional)</label><input className="form-input" maxLength={200} value={form.farm_name||''} onChange={e=>setForm(f=>({...f,farm_name:e.target.value}))}/></div>:<><div className="form-group" style={{ margin: 0 }}><label className="form-label">Qualification</label><input value={form.qualification} onChange={e => setForm({ ...form, qualification: e.target.value })} className="form-input" /></div>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Specialization</label><input value={form.specialization} onChange={e => setForm({ ...form, specialization: e.target.value })} className="form-input" /></div>
-              <div className="form-group" style={{ margin: 0, gridColumn: '1 / -1' }}><label className="form-label">Organization</label><input value={form.organization} onChange={e => setForm({ ...form, organization: e.target.value })} className="form-input" /></div>
+              <div className="form-group" style={{ margin: 0, gridColumn: '1 / -1' }}><label className="form-label">Organization</label><input value={form.organization} onChange={e => setForm({ ...form, organization: e.target.value })} className="form-input" /></div></>}
             </div>
 
             {/* Photo Upload */}
@@ -487,7 +488,7 @@ export default function MembersAdmin() {
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '12px' }}>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Membership Type</label>
-                <select value={form.membership_type} onChange={e => setForm({ ...form, membership_type: e.target.value })} className="form-select">
+                <select value={form.membership_type} onChange={e => setForm({ ...form, membership_type: e.target.value, ...(farmerProfile(e.target.value)&&!['Mr.','Mrs.','Ms.'].includes(form.prefix)?{prefix:'Mr.'}:{}) })} className="form-select">
                   {planOptions(form.membership_type).map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
                 </select>
               </div>
