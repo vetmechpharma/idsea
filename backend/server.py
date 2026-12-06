@@ -7947,5 +7947,66 @@ async def conference_payment_record(event_id:str,reg_id:str,payment_id:str,admin
     return StreamingResponse(buf,media_type="application/pdf",headers={"Content-Disposition":"attachment; filename=payment-acknowledgement.pdf","Cache-Control":"no-store"})
 
 
+
+@api_router.put("/admin/events/{event_id}/groups/{group_id}")
+async def admin_edit_delegate_group(event_id:str,group_id:str,data:dict,admin=Depends(get_current_admin)):
+    await require_conference_manager(admin,event_id)
+    name=str(data.get("name") or "").strip()
+    ids=data.get("registration_ids")
+    if not name or len(name)>150 or not isinstance(ids,list) or any(not isinstance(i,str) for i in ids) or not 2<=len(set(ids))<=50:
+        raise HTTPException(400,"Group name and 2–50 existing delegates required")
+    ids=list(dict.fromkeys(ids))
+    if await db.event_registrations.count_documents({"event_id":event_id,"id":{"$in":ids}})!=len(ids):
+        raise HTTPException(400,"All group members must belong to this event")
+    await db.event_delegate_groups.create_index([("event_id",1),("registration_ids",1)],unique=True,name="unique_event_group_members")
+    try:
+        result=await db.event_delegate_groups.update_one({"event_id":event_id,"id":group_id},{"$set":{"name":name,"registration_ids":ids,"updated_by":admin.get("username"),"updated_at":now_iso()}})
+    except DuplicateKeyError:
+        raise HTTPException(409,"One or more delegates already belong to another group")
+    if not result.matched_count:
+        raise HTTPException(404,"Group not found")
+    return {"message":"Group updated; individual payments unchanged"}
+
+@api_router.put("/admin/events/{event_id}/delegates/{reg_id}/waiver-reason")
+async def admin_edit_waiver_reason(event_id:str,reg_id:str,data:dict,admin=Depends(get_current_admin)):
+    await require_conference_manager(admin,event_id)
+    reason=str(data.get("reason") or "").strip()
+    if not reason or len(reason)>500: raise HTTPException(400,"Waiver reason is required (maximum 500 characters)")
+    query={"event_id":event_id,"id":reg_id,"payment_status":"complimentary"}
+    previous=await db.event_registrations.find_one(query,{"_id":0,"complimentary_reason":1})
+    if not previous: raise HTTPException(404,"Complimentary registration not found")
+    result=await db.event_registrations.update_one({**query,"complimentary_reason":previous.get("complimentary_reason")},{"$set":{"complimentary_reason":reason},"$push":{"waiver_reason_history":{"previous":previous.get("complimentary_reason"),"new":reason,"actor":admin.get("username"),"created_at":now_iso()}}})
+    if not result.matched_count: raise HTTPException(409,"Registration changed; reload before editing")
+    return {"message":"Reason updated. Payment and original approval unchanged"}
+
+@api_router.post("/admin/events/{event_id}/delegates/{reg_id}/message")
+async def admin_delegate_message(event_id:str,reg_id:str,data:dict,admin=Depends(get_current_admin)):
+    event=await require_conference_manager(admin,event_id)
+    channel=data.get("channel")
+    if channel not in ("email","whatsapp"): raise HTTPException(400,"Select a communication channel")
+    check_permission(admin,channel)
+    reg=await db.event_registrations.find_one({"event_id":event_id,"id":reg_id},{"_id":0,"name":1,"email":1,"phone":1})
+    if not reg: raise HTTPException(404,"Delegate not found")
+    message=str(data.get("message") or "").strip()
+    if not message or len(message)>2000: raise HTTPException(400,"Message must contain 1–2000 characters")
+    activity={"event_id":event_id,"registration_id":reg_id,"action":"Individual event message","channel":channel,"actor":admin.get("username"),"created_at":now_iso()}
+    if channel=="email":
+        email=str(reg.get("email") or "").strip()
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email): raise HTTPException(400,"Delegate email is invalid")
+        subject=("IDSEA event: "+str(event.get("title") or "Conference")).replace("\r"," ").replace("\n"," ")[:180]
+        await queue_email(email,reg.get("name",""),subject,"<p>"+html_module.escape(message).replace("\n","<br>")+"</p>",campaign_name="Conference360 individual")
+        activity["status"]="queued"
+        await db.event_delegate_activity.insert_one(activity)
+        return {"message":"Email queued. Check email queue for delivery status."}
+    from urllib.parse import quote
+    raw=str(reg.get("phone") or "").strip()
+    phone=re.sub(r"\D","",raw)
+    if len(phone)==10 and not raw.startswith("+"): phone="91"+phone
+    if not 8<=len(phone)<=15: raise HTTPException(400,"Delegate phone is invalid")
+    activity["status"]="link_generated"
+    await db.event_delegate_activity.insert_one(activity)
+    return {"message":"WhatsApp draft created. Delivery is not confirmed.","whatsapp_url":"https://wa.me/"+phone+"?text="+quote(message,safe="")}
+
+
 # Register API router LAST so all routes defined above are included.
 app.include_router(api_router)
