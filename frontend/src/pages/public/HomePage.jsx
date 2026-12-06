@@ -8,7 +8,7 @@ import PublicNavbar from '../../components/public/PublicNavbar';
 import PublicFooter from '../../components/public/PublicFooter';
 import SponsorCarousel from '../../components/SponsorCarousel';
 import HomepagePopup from '../../components/HomepagePopup';
-import { Calendar, Users, BookOpen, ArrowRight, Award, FlaskConical, ChevronLeft, ChevronRight, GraduationCap, Briefcase, Building2, Globe } from 'lucide-react';
+import { Calendar, Users, BookOpen, ArrowRight, Award, FlaskConical, ChevronLeft, ChevronRight } from 'lucide-react';
 import SEOHead from '../../components/SEOHead';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
@@ -393,7 +393,7 @@ export default function HomePage() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '16px', maxWidth: '1000px', margin: '0 auto' }}>
               {[...new Set([...plans.map(p=>p.key), ...Object.keys(memberStats.categories||{})])].map((key,idx) => {
                 const colors=['#2563eb','#059669','#7c3aed','#dc2626','#ec4899','#0f766e'];
-                const cat={key,label:plans.find(p=>p.key===key)?.label||key.replace(/_/g,' '),icon:Users,color:colors[idx%colors.length],bg:PLAN_BGS[idx%PLAN_BGS.length],border:'#e2e8f0'};
+                const cat={key,label:plans.find(p=>p.key===key)?.label||memberStats.category_labels?.[key]||key.replace(/_/g,' '),icon:Users,color:colors[idx%colors.length],bg:PLAN_BGS[idx%PLAN_BGS.length],border:'#e2e8f0'};
                 const count=memberStats.categories?.[key]||0;
                 const Icon = cat.icon;
                 return (
