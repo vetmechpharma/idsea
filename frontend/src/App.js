@@ -43,6 +43,7 @@ import RolesAdmin from './pages/admin/RolesAdmin';
 import SliderAdmin from './pages/admin/SliderAdmin';
 import EventRegistrations from './pages/admin/EventRegistrations';
 import DelegateProfile from './pages/admin/DelegateProfile';
+import EventOffers from './pages/admin/EventOffers';
 import PaymentSettings from './pages/admin/PaymentSettings';
 import WhatsappAdmin from './pages/admin/WhatsappAdmin';
 import WhatsappTemplatesAdmin from './pages/admin/WhatsappTemplatesAdmin';
@@ -102,6 +103,7 @@ function App() {
             <Route path="events/:eventId/preview" element={<EventDetailPage preview />} />
             <Route path="events/:eventId/registrations" element={<EventRegistrations />} />
             <Route path="events/:eventId/delegates/:regId" element={<DelegateProfile />} />
+            <Route path="events/:eventId/offers" element={<EventOffers />} />
             <Route path="events/:eventId/details" element={<EventDetailEditor />} />
             <Route path="news" element={<NewsAdmin />} />
             <Route path="gallery" element={<GalleryAdmin />} />
