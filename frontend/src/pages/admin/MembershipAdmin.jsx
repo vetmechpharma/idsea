@@ -8,7 +8,7 @@ export default function MembershipAdmin() {
   const [plans, setPlans] = useState([]);
   const [showModal, setShowModal] = useState(false);
   const [editPlan, setEditPlan] = useState(null);
-  const [form, setForm] = useState({ key: '', label: '', fee_inr: 0, fee_usd: 0, enabled: true, description: '', validity_months: 0 });
+  const [form, setForm] = useState({ key: '', label: '', fee_inr: 0, fee_usd: 0, enabled: true, description: '', validity_months: 0, form_profile:'standard' });
   const [idConfigs, setIdConfigs] = useState([]);
   const [editingPrefix, setEditingPrefix] = useState(null);
   const [prefixValue, setPrefixValue] = useState('');
@@ -54,7 +54,7 @@ export default function MembershipAdmin() {
 
   const openCreate = () => {
     setEditPlan(null);
-    setForm({ key: '', label: '', fee_inr: 0, fee_usd: 0, enabled: true, description: '', validity_months: 0 });
+    setForm({ key: '', label: '', fee_inr: 0, fee_usd: 0, enabled: true, description: '', validity_months: 0, form_profile:'standard' });
     setShowModal(true);
   };
 
@@ -68,6 +68,7 @@ export default function MembershipAdmin() {
       enabled: plan.enabled !== false,
       description: plan.description || '',
       validity_months: plan.validity_months || 0,
+      form_profile: plan.form_profile || (plan.key==='farmer'?'farmer':'standard'),
     });
     setShowModal(true);
   };
@@ -380,7 +381,8 @@ export default function MembershipAdmin() {
                 <label className="form-label">Validity (months) <span style={{ fontSize: '11px', color: '#9ca3af', fontWeight: 400 }}>0 = Lifetime</span></label>
                 <input type="number" value={form.validity_months} onChange={e => setForm(f => ({ ...f, validity_months: parseInt(e.target.value) || 0 }))} className="form-input" placeholder="0 for lifetime, 12 for 1 year" data-testid="plan-validity" min="0" />
               </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', marginTop: '8px' }}>
+              <div className="form-group"><label className="form-label">Application form profile</label><select className="form-select" value={form.form_profile||'standard'} onChange={e=>setForm(f=>({...f,form_profile:e.target.value}))}><option value="standard">Standard membership</option><option value="farmer">Farmer / Farm membership</option></select></div>
+               <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', marginTop: '8px' }}>
                 <input type="checkbox" checked={form.enabled} onChange={e => setForm(f => ({ ...f, enabled: e.target.checked }))} />
                 <span className="form-label" style={{ margin: 0 }}>Enabled (visible to public)</span>
               </label>
