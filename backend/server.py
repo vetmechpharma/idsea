@@ -3425,7 +3425,12 @@ async def admin_export_event_registrations(event_id: str, admin=Depends(get_curr
 
 @api_router.put("/admin/event-registrations/{reg_id}/payment")
 async def admin_update_registration_payment(reg_id: str, data: dict, admin=Depends(get_current_admin)):
+    reg=await db.event_registrations.find_one({"id":reg_id},{"_id":0,"event_id":1,"payment_status":1})
+    if not reg:raise HTTPException(404,"Registration not found")
+    await require_event_access(admin,reg["event_id"],"registrations")
     status = data.get("payment_status", "paid")
+    if reg.get("payment_status")=="complimentary" or status=="complimentary":
+        raise HTTPException(400,"Complimentary registrations require a dedicated waiver workflow")
     await db.event_registrations.update_one({"id": reg_id}, {"$set": {"payment_status": status}})
     return {"message": "Payment status updated"}
 
@@ -3459,6 +3464,11 @@ async def admin_update_registration(reg_id: str, data: dict, admin=Depends(get_c
     reg = await db.event_registrations.find_one({"id": reg_id}, {"_id": 0})
     if not reg:
         raise HTTPException(status_code=404, detail="Registration not found")
+    await require_event_access(admin,reg["event_id"],"registrations")
+    if reg.get("payment_status")=="complimentary":
+        raise HTTPException(400,"Edit complimentary delegates through a future dedicated waiver workflow")
+    if data.get("payment_status")=="complimentary":
+        raise HTTPException(400,"Use the dedicated complimentary registration workflow")
     allowed = ["name", "email", "phone", "qualification", "organization", "state",
                "is_member", "member_id", "member_category", "registration_category",
                "address_line1", "address_line2", "district", "address_state", "country", "pincode",
@@ -3490,6 +3500,9 @@ async def admin_delete_registration(reg_id: str, admin=Depends(get_current_admin
     reg = await db.event_registrations.find_one({"id": reg_id}, {"_id": 0})
     if not reg:
         raise HTTPException(status_code=404, detail="Registration not found")
+    await require_event_access(admin,reg["event_id"],"registrations")
+    if reg.get("coupon_code") or reg.get("payment_status")=="complimentary" or await db.event_delegate_groups.find_one({"event_id":reg["event_id"],"registration_ids":reg_id}):
+        raise HTTPException(409,"Linked offer or group registrations cannot be deleted through this action")
     await db.event_registrations.delete_one({"id": reg_id})
     return {"message": "Registration deleted"}
 
