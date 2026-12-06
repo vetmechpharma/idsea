@@ -188,8 +188,8 @@ export default function EventsAdmin() {
   ];
 
   return (
-    <div data-testid="events-admin" style={{ maxWidth: '1100px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+    <div data-testid="events-admin" className="conference-admin-page">
+      <div className="conference-page-heading">
         <h1 style={{ fontFamily: 'Poppins', fontSize: '24px', fontWeight: 700, color: '#0c3c60' }}>Events</h1>
         {!restricted && <button onClick={() => { setEditEvent(null); setForm(initForm); setActiveSection('basic'); setShowModal(true); }} className="btn-primary" data-testid="create-event-btn"><Plus size={16} /> Create Event</button>}
       </div>
@@ -197,13 +197,13 @@ export default function EventsAdmin() {
       {/* Event List */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
         {events.map(e => (
-          <div key={e.id} data-testid={`event-${e.id}`} style={{ background: 'white', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '16px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div style={{ display: 'flex', gap: '14px', alignItems: 'center', flex: 1 }}>
+          <article key={e.id} data-testid={`event-${e.id}`} className="conference-event-card">
+            <div className="conference-event-summary">
               {e.image_url && (
                 <img src={e.image_url.startsWith('http') ? e.image_url : `${process.env.REACT_APP_BACKEND_URL}${e.image_url}`} alt={e.title}
-                  style={{ width: '56px', height: '56px', objectFit: 'cover', borderRadius: '8px', border: '1px solid #e2e8f0', flexShrink: 0 }} />
+                  style={{ width: '84px', height: '84px', objectFit: 'contain', borderRadius: '8px', border: '1px solid #e2e8f0', flexShrink: 0 }} />
               )}
-              <div>
+              <div className="conference-event-text">
                 <div style={{ fontFamily: 'Poppins', fontWeight: 600, fontSize: '15px', color: '#0c3c60', display: 'flex', alignItems: 'center', gap: '8px' }}>
                   {e.title}
                   {e.brochure_url && (
@@ -211,9 +211,9 @@ export default function EventsAdmin() {
                       title="Download Brochure" style={{ color: '#1e7a4d' }}><FileText size={14} /></a>
                   )}
                 </div>
-                <div style={{ display: 'flex', gap: '16px', marginTop: '4px', fontSize: '13px', color: '#64748b', flexWrap: 'wrap' }}>
+                <div className="conference-event-meta">
                   <span><Calendar size={12} style={{ display: 'inline', verticalAlign: 'middle' }} /> {e.date}</span>
-                  <span><MapPin size={12} style={{ display: 'inline', verticalAlign: 'middle' }} /> {e.venue}</span>
+                  <span className="conference-event-venue"><MapPin size={12} style={{ display: 'inline', verticalAlign: 'middle' }} /> {e.venue}</span>
                   {e.venue_map_link && <a href={e.venue_map_link} target="_blank" rel="noreferrer" style={{ color: '#2563eb', display: 'flex', alignItems: 'center', gap: '3px', fontSize: '12px' }}><ExternalLink size={11} /> Map</a>}
                   <span style={{ padding: '1px 8px', borderRadius: '10px', fontSize: '11px', fontWeight: 600, background: e.registration_enabled ? '#d1fae5' : '#f1f5f9', color: e.registration_enabled ? '#065f46' : '#94a3b8' }}>
                     {e.registration_enabled ? 'Reg. Open' : 'Reg. Closed'}
@@ -224,9 +224,10 @@ export default function EventsAdmin() {
                 </div>
               </div>
             </div>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <div className="conference-event-actions">
               <Link to={`/admin/events/${e.id}/dashboard`} className="btn-primary">Manage Event</Link>
-              {!restricted && <>              <button onClick={async () => { try { await axios.put(`${API}/admin/events/${e.id}`, { ...e, is_visible: e.is_visible === false ? true : false }, {headers}); fetchEvents(); } catch(err) { alert(err.response?.data?.detail || 'Visibility update failed'); } }} style={{ background: e.is_visible !== false ? '#fee2e2' : '#d1fae5', color: e.is_visible !== false ? '#991b1b' : '#065f46', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: 600, fontFamily: 'Poppins' }} data-testid={`toggle-visibility-${e.id}`}>
+              {!restricted && <>
+              <button onClick={async () => { try { await axios.put(`${API}/admin/events/${e.id}`, { ...e, is_visible: e.is_visible === false ? true : false }, {headers}); fetchEvents(); } catch(err) { alert(err.response?.data?.detail || 'Visibility update failed'); } }} style={{ background: e.is_visible !== false ? '#fee2e2' : '#d1fae5', color: e.is_visible !== false ? '#991b1b' : '#065f46', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: 600, fontFamily: 'Poppins' }} data-testid={`toggle-visibility-${e.id}`}>
                 {e.is_visible !== false ? 'Hide' : 'Show'}
               </button>
               <Link to={`/admin/events/${e.id}/details`} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#f0f9ff', color: '#0369a1', border: '1px solid #bae6fd', padding: '6px 12px', borderRadius: '6px', fontSize: '12px', fontWeight: 600, fontFamily: 'Poppins', textDecoration: 'none', cursor: 'pointer' }} data-testid={`edit-details-${e.id}`}>
@@ -240,17 +241,17 @@ export default function EventsAdmin() {
               {e.is_visible !== false && !['draft','archived'].includes(e.status) && <Link className="btn-secondary" to={`/events/${e.conference_config?.slug || e.id}`} target="_blank" rel="noreferrer">Public page</Link>}
               <button className="btn-secondary" onClick={()=>duplicateEvent(e)}>Duplicate settings</button>
               <button onClick={() => openEdit(e)} className="btn-secondary" data-testid={`edit-event-${e.id}`}><Edit3 size={14} /> Edit</button>
-              <button onClick={() => deleteEvent(e.id)} style={{ background: '#fee2e2', color: '#991b1b', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontSize: '13px' }}><Trash2 size={14} /></button>
+              <button onClick={() => deleteEvent(e.id)} style={{ background: '#fee2e2', color: '#991b1b', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontSize: '13px' }} aria-label="Archive event"><Trash2 size={14} /> Archive</button>
 </>}
             </div>
-          </div>
+          </article>
         ))}
       </div>
 
       {/* Modal */}
       {showModal && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 1000, display: 'flex', justifyContent: 'center', alignItems: 'flex-start', paddingTop: '40px' }}>
-          <div style={{ background: 'white', borderRadius: '12px', width: '95%', maxWidth: '1000px', maxHeight: '85vh', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+        <div className="conference-modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 1000, display: 'flex', justifyContent: 'center', alignItems: 'flex-start', paddingTop: '40px' }}>
+          <div className="conference-modal" style={{ background: 'white', borderRadius: '12px', width: '95%', maxWidth: '1000px', maxHeight: '85vh', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
             {/* Header */}
             <div style={{ padding: '16px 24px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <h2 style={{ fontFamily: 'Poppins', fontSize: '18px', fontWeight: 700, color: '#0c3c60', margin: 0 }}>{editEvent ? 'Edit Event' : 'Create Event'}</h2>
@@ -259,7 +260,7 @@ export default function EventsAdmin() {
 
             {/* Section Tabs */}
             {(
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px', padding: '8px 24px 0', borderBottom: '1px solid #e2e8f0' }}>
+              <div className="conference-tabs" style={{ display: 'flex', flexWrap: 'wrap', gap: '2px', padding: '8px 24px 0', borderBottom: '1px solid #e2e8f0' }}>
                 {sections.filter(s=>form.registration_enabled || ['basic','conference'].includes(s.id)).map(s => (
                   <button key={s.id} onClick={() => setActiveSection(s.id)} style={{
                     padding: '8px 16px', fontFamily: 'Poppins', fontSize: '13px', fontWeight: activeSection === s.id ? 600 : 400,
@@ -271,7 +272,7 @@ export default function EventsAdmin() {
             )}
 
             {/* Body */}
-            <div style={{ padding: '20px 24px', overflowY: 'auto', flex: 1 }}>
+            <div className="conference-modal-body" style={{ padding: '20px 24px', overflowY: 'auto', flex: 1 }}>
               {/* ===== BASIC INFO ===== */}
               {activeSection === 'conference' && <ConferenceConfig form={form} setForm={setForm}/>}
               {activeSection === 'basic' && (
@@ -552,7 +553,7 @@ export default function EventsAdmin() {
             </div>
 
             {/* Footer */}
-            <div style={{ padding: '12px 24px', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+            <div className="conference-modal-footer" style={{ padding: '12px 24px', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
               <button onClick={() => setShowModal(false)} className="btn-secondary">Cancel</button>
               <button onClick={handleSave} className="btn-primary" data-testid="save-event-btn"><Save size={14} /> {editEvent ? 'Update' : 'Create'} Event</button>
             </div>
