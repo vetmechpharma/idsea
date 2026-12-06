@@ -689,3 +689,73 @@ h1, h2, h3, h4, h5, h6 {
     --membership-card-basis: 100%;
   }
 }
+
+
+/* Conference360 event dashboard — scoped, responsive visual hierarchy */
+.c360-dashboard { color:#172b42; display:flex; flex-direction:column; gap:16px; }
+.c360-dashboard .c360-back { display:inline-flex; align-items:center; gap:6px; color:#36566e; font-size:13px; font-weight:600; text-decoration:none; align-self:flex-start; }
+.c360-dashboard .c360-hero { background:linear-gradient(120deg,#0c3c60,#125677); color:white; border-radius:16px; padding:24px; display:flex; justify-content:space-between; gap:20px; align-items:flex-start; flex-wrap:wrap; box-shadow:0 5px 18px #0c3c6017; }
+.c360-hero-main { flex:1 1 420px; min-width:0; }
+.c360-eyebrow { font-size:10px; font-weight:700; letter-spacing:1.6px; color:#bae6fd; margin-bottom:8px; }
+.c360-hero h1 { font-size:clamp(21px,2.3vw,30px); line-height:1.25; font-weight:750; margin:0 0 12px; color:white; }
+.c360-status-row,.c360-meta { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.c360-status { padding:4px 10px; border-radius:20px; background:#ffffff20; font-size:11px; font-weight:650; text-transform:capitalize; }
+.c360-open { background:#dcfce7; color:#166534; }
+.c360-closed { background:#fef3c7; color:#92400e; }
+.c360-meta { margin-top:14px; color:#dbeafe; font-size:12px; gap:8px 18px; }
+.c360-meta span { display:flex; align-items:flex-start; gap:6px; min-width:0; line-height:1.5; }
+.c360-meta svg { flex-shrink:0; margin-top:1px; }
+.c360-switch { flex:0 1 300px; min-width:0; max-width:100%; }
+.c360-switch label { display:block; font-size:12px; font-weight:600; margin-bottom:6px; color:#e0f2fe; }
+.c360-switch select { width:100%; color:#17324a; background:white; font-size:13px; }
+.c360-section-title { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:9px; }
+.c360-section-title h2 { font-size:15px; font-weight:700; color:#123b59; margin:0; }
+.c360-section-title > span { color:#64748b; font-size:11px; }
+.c360-dashboard > .c360-section-title { margin-bottom:-7px; }
+.c360-actions { background:white; border:1px solid #e2e8f0; border-radius:12px; padding:14px 16px; }
+.c360-refresh { display:inline-flex; align-items:center; gap:6px; color:#0c3c60; font-size:12px; font-weight:600; background:none; border:0; cursor:pointer; }
+.c360-kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr)); gap:12px; }
+.c360-kpi { display:flex; flex-direction:column; gap:8px; min-width:0; background:white; border:1px solid #e2e8f0; border-top:3px solid; border-radius:12px; padding:14px; text-decoration:none; color:#334155; box-shadow:0 3px 10px #102d4510; }
+.c360-kpi:is(a):hover { box-shadow:0 6px 16px #102d4520; transform:translateY(-2px); }
+.c360-kpi-top { display:flex; justify-content:space-between; align-items:center; }
+.c360-icon { width:37px; height:37px; border-radius:10px; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; }
+.c360-kpi-arrow { color:#64748b; }
+.c360-number { font-size:clamp(24px,2.4vw,32px); line-height:1.1; font-weight:750; font-variant-numeric:tabular-nums; }
+.c360-kpi-label { font-size:12px; line-height:1.4; font-weight:600; color:#475569; }
+.c360-analytics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; align-items:stretch; }
+.c360-panel { background:white; border:1px solid #e2e8f0; border-radius:12px; padding:16px; min-width:0; box-shadow:0 3px 10px #102d450a; }
+.c360-panel-head { display:flex; align-items:center; gap:10px; margin-bottom:14px; }
+.c360-panel-head h3 { margin:0; font-size:14px; font-weight:700; color:#123b59; }
+.c360-panel-head p { margin:3px 0 0; color:#64748b; font-size:11px; line-height:1.4; }
+.c360-blue { background:#eff6ff;color:#2563eb; }
+.c360-green { background:#f0fdf4;color:#15803d; }
+.c360-purple { background:#f5f3ff;color:#7c3aed; }
+.c360-amber { background:#fffbeb;color:#b45309; }
+.c360-empty { min-height:104px; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:6px; border:1px dashed #dbe5ee; border-radius:9px; background:#f8fafc; padding:13px; color:#64748b; }
+.c360-empty strong { color:#475569; font-size:12px; font-weight:650; }
+.c360-empty span { font-size:11px; line-height:1.4; }
+.c360-note { margin:10px 0 0; color:#64748b; font-size:11px; line-height:1.5; }
+.c360-trend,.c360-breakdown,.c360-payment-list { display:grid; gap:10px; max-height:260px; overflow:auto; }
+.c360-trend-row { display:grid; grid-template-columns:86px minmax(0,1fr) minmax(32px,auto); align-items:center; gap:8px; font-size:11px; color:#475569; }
+.c360-trend-row strong { text-align:right; }
+.c360-track { height:8px; border-radius:8px; overflow:hidden; background:#e2e8f0; }
+.c360-track > div { height:100%; border-radius:8px; }
+.c360-breakdown-label,.c360-payment-list > div { display:flex; justify-content:space-between; align-items:baseline; gap:10px; font-size:12px; margin-bottom:5px; }
+.c360-payment-list > div { padding:10px; border-radius:8px; background:#f0fdf4; }
+.c360-payment-list strong { font-size:20px; color:#166534; }
+.c360-management { font-size:13px; }
+.c360-management > p { color:#64748b; line-height:1.5; margin:8px 0; }
+.c360-management > button { margin-top:10px; }
+.c360-alert { border:1px solid #fecaca; background:#fef2f2; color:#991b1b; padding:10px 14px; border-radius:8px; }
+.c360-dashboard a:focus-visible,.c360-dashboard button:focus-visible,.c360-dashboard select:focus-visible { outline:2px solid #38bdf8; outline-offset:3px; }
+@media(max-width:760px) {
+ .c360-dashboard { gap:12px; }
+ .c360-dashboard .c360-hero { padding:17px; gap:14px; }
+ .c360-hero-main,.c360-switch { flex:1 1 100%; }
+ .c360-analytics { grid-template-columns:minmax(0,1fr); gap:10px; }
+ .c360-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+ .c360-kpi,.c360-panel { padding:12px; }
+ .c360-dashboard .c360-toolbar { grid-template-columns:repeat(2,minmax(0,1fr)); }
+ .c360-dashboard .c360-toolbar > a,.c360-dashboard .c360-toolbar > button { font-size:11px!important; }
+}
+@media(prefers-reduced-motion:reduce) { .c360-kpi:is(a):hover { transform:none; } }
