@@ -105,7 +105,8 @@ export default function EventRegistrations() {
       total: regs.length,
       paid: regs.filter(r => r.payment_status === 'paid').length,
       pending: regs.filter(r => r.payment_status === 'pending' || r.payment_status === 'verification_pending').length,
-      totalRevenue: regs.filter(r => r.payment_status === 'paid').reduce((s, r) => s + (r.total_amount || 0), 0),
+      totalRevenue: regs.filter(r => r.payment_status === 'paid' && (r.currency||(r.registration_category==='international'?'USD':'INR'))==='INR').reduce((s, r) => s + (r.total_amount || 0), 0),
+      usdRevenue: regs.filter(r => r.payment_status === 'paid' && (r.currency||(r.registration_category==='international'?'USD':'INR'))==='USD').reduce((s, r) => s + (r.total_amount || 0), 0),
       needAccom: regs.filter(r => r.accommodation_choice && !['self', 'none'].includes(r.accommodation_choice)).length,
       assigned: regs.filter(r => r.assigned_room_no).length,
       byCat,
@@ -200,10 +201,12 @@ export default function EventRegistrations() {
 
   if (loading) return <div className="loading-spinner" style={{ padding: '60px' }}>Loading registrations...</div>;
 
+  const categoryKeys=[...new Set([...Object.keys(CAT_MAP),...Object.keys(event?.registration_master?.categories||{}),...regs.map(r=>r.registration_category).filter(Boolean)])];
+  const categoryLabel=key=>event?.registration_master?.categories?.[key]?.label||CAT_MAP[key]?.label||regs.find(r=>r.registration_category===key)?.registration_category_label||key;
   const CatBadge = ({ cat }) => {
     const c = CAT_MAP[cat] || CAT_MAP.non_member;
     const Icon = c.icon;
-    return <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '3px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: 700, background: c.bg, color: c.color, whiteSpace: 'nowrap' }}><Icon size={11} />{c.label}</span>;
+    return <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '3px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: 700, background: c.bg, color: c.color, whiteSpace: 'nowrap' }}><Icon size={11} />{categoryLabel(cat)}</span>;
   };
   const PayBadge = ({ status }) => {
     const p = PAY_MAP[status] || PAY_MAP.pending;
@@ -239,7 +242,8 @@ export default function EventRegistrations() {
           { label: 'Total', value: stats.total, color: '#0c3c60', bg: '#f0f9ff' },
           { label: 'Paid', value: stats.paid, color: '#1e7a4d', bg: '#f0fdf4' },
           { label: 'Pending', value: stats.pending, color: '#d97706', bg: '#fffbeb' },
-          { label: 'Revenue', value: `₹${stats.totalRevenue.toLocaleString('en-IN')}`, color: '#0c3c60', bg: '#f0f9ff' },
+          { label: 'Revenue INR', value: `₹${stats.totalRevenue.toLocaleString('en-IN')}`, color: '#0c3c60', bg: '#f0f9ff' },
+          { label: 'Revenue USD', value: `${stats.usdRevenue.toLocaleString('en-US')}`, color: '#0c3c60', bg: '#f0f9ff' },
           { label: 'Members', value: stats.byCat.member || 0, color: '#1e7a4d', bg: '#f0fdf4' },
           { label: 'Non-Members', value: stats.byCat.non_member || 0, color: '#d97706', bg: '#fffbeb' },
           { label: 'Students', value: stats.byCat.student || 0, color: '#7c3aed', bg: '#faf5ff' },
@@ -271,10 +275,7 @@ export default function EventRegistrations() {
           <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '12px', paddingTop: '12px', borderTop: '1px solid #f1f5f9' }}>
             <select value={filterCategory} onChange={e => setFilterCategory(e.target.value)} className="form-select" style={{ height: '36px', fontSize: '12px', minWidth: '140px' }} data-testid="filter-category">
               <option value="">All Categories</option>
-              <option value="member">IDSEA Member</option>
-              <option value="non_member">Non-Member</option>
-              <option value="student">Student/JRF/SRF/RA/Retired</option>
-              <option value="international">International</option>
+              {categoryKeys.map(key=><option key={key} value={key}>{categoryLabel(key)}</option>)}
             </select>
             <select value={filterMemberPlan} onChange={e=>setFilterMemberPlan(e.target.value)} className="form-select" aria-label="Membership plan"><option value="">All Membership Plans</option>{planKeys.map(key=><option key={key} value={key}>{planLabel(key)}</option>)}</select>
             <select value={filterPayment} onChange={e => setFilterPayment(e.target.value)} className="form-select" style={{ height: '36px', fontSize: '12px', minWidth: '120px' }} data-testid="filter-payment">
@@ -526,7 +527,7 @@ export default function EventRegistrations() {
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Organization</label><input value={editForm.organization} onChange={e => setEditForm(f => ({ ...f, organization: e.target.value }))} className="form-input" /></div>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Category</label>
                 <select value={editForm.registration_category} onChange={e => setEditForm(f => ({ ...f, registration_category: e.target.value }))} className="form-select">
-                  <option value="member">IDSEA Member</option><option value="non_member">Non-Member</option><option value="student">Student/JRF/SRF/RA/Retired</option><option value="international">International</option>
+                  {categoryKeys.map(key=><option key={key} value={key}>{categoryLabel(key)}</option>)}
                 </select>
               </div>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Accommodation</label>
@@ -626,7 +627,7 @@ export default function EventRegistrations() {
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Phone</label><input value={manualForm.phone} onChange={e => setManualForm(f => ({ ...f, phone: e.target.value }))} className="form-input" data-testid="manual-phone" /></div>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Category</label>
                 <select value={manualForm.registration_category} onChange={e => setManualForm(f => ({ ...f, registration_category: e.target.value, is_member: e.target.value === 'member' }))} className="form-select" data-testid="manual-category">
-                  <option value="member">IDSEA Member</option><option value="non_member">Non-Member</option><option value="student">Student/JRF/SRF/RA/Retired</option><option value="international">International</option>
+                  {categoryKeys.map(key=><option key={key} value={key}>{categoryLabel(key)}</option>)}
                 </select>
               </div>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Organization</label><input value={manualForm.organization} onChange={e => setManualForm(f => ({ ...f, organization: e.target.value }))} className="form-input" /></div>
