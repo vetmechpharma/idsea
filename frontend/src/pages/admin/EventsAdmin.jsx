@@ -32,6 +32,8 @@ export default function EventsAdmin() {
   const {admin}=useAuth();
   const restricted=admin?.role==='conference_staff';
   const [events, setEvents] = useState([]);
+  const [membershipPlans,setMembershipPlans]=useState([]);
+  useEffect(()=>{axios.get(API+'/public/membership-plans').then(r=>setMembershipPlans(r.data||[])).catch(()=>{});},[]);
   const [showModal, setShowModal] = useState(false);
   const [editEvent, setEditEvent] = useState(null);
   const [activeSection, setActiveSection] = useState('basic');
@@ -45,6 +47,7 @@ export default function EventsAdmin() {
     additional_person_fee: 0, additional_person_fee_usd: 0, registration_addons: [], premium_hotels: []
   };
   const [form, setForm] = useState(initForm);
+  const feeCategories=[...FEE_CATEGORIES.map(c=>({...c,label:form.registration_master?.categories?.[c.key]?.label||c.label})),...Object.entries(form.registration_master?.categories||{}).filter(([key])=>key.startsWith('custom_')).map(([key,c])=>({key,label:c.label||key})),...membershipPlans.map(p=>({key:'member_plan_'+p.key,label:p.label||p.key,inherit:true}))];
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadingBrochure, setUploadingBrochure] = useState(false);
   const token = localStorage.getItem('idsea_token');
@@ -105,7 +108,9 @@ export default function EventsAdmin() {
       const tiers = [...f.fee_tiers];
       const keys = path.split('.');
       if (keys.length === 2) {
-        tiers[idx] = { ...tiers[idx], [keys[0]]: { ...tiers[idx][keys[0]], [keys[1]]: parseFloat(val) || 0 } };
+        const values={...tiers[idx][keys[0]]};
+        if(val==='')delete values[keys[1]];else values[keys[1]]=Number(val);
+        tiers[idx] = { ...tiers[idx], [keys[0]]: values };
       } else {
         tiers[idx] = { ...tiers[idx], [path]: val };
       }
@@ -409,7 +414,7 @@ export default function EventsAdmin() {
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', flex: 1 }}>
                           <div><label style={{ fontSize: '11px', color: '#6b7280' }}>Tier Name</label>
                             <select value={tier.name} onChange={e => updateTier(idx, 'name', e.target.value)} className="form-input">
-                              <option value="">Select...</option><option value="Early Bird">Early Bird</option><option value="Regular">Regular</option>
+                              <option value="">Select...</option><option value="Early Bird">Early Bird</option><option value="Regular">Regular</option><option value="Spot">Spot</option>
                             </select>
                           </div>
                           <div><label style={{ fontSize: '11px', color: '#6b7280' }}>Deadline</label><input type="date" value={tier.deadline} onChange={e => updateTier(idx, 'deadline', e.target.value)} className="form-input" /></div>
@@ -417,10 +422,10 @@ export default function EventsAdmin() {
                         <button onClick={() => removeTier(idx)} style={{ background: '#fee2e2', color: '#991b1b', border: 'none', padding: '6px', borderRadius: '4px', cursor: 'pointer', marginLeft: '8px', alignSelf: 'start' }}><Trash2 size={14} /></button>
                       </div>
                       <label style={{ fontSize: '12px', fontWeight: 600, color: '#1e7a4d', display: 'block', marginBottom: '6px' }}>Registration Fees</label>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
-                        {FEE_CATEGORIES.map(cat => (
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', gap: '8px' }}>
+                        {feeCategories.map(cat => (
                           <div key={cat.key}><label style={{ fontSize: '11px', color: '#6b7280' }}>{cat.label} {cat.key === 'international' ? '($)' : '(₹)'}</label>
-                            <input type="number" value={tier.fees?.[cat.key] || 0} onChange={e => updateTier(idx, `fees.${cat.key}`, e.target.value)} className="form-input" />
+                            <input type="number" min={0} step="0.01" placeholder={cat.inherit?'Inherit '+(tier.fees?.member??0):'Set fee'} value={tier.fees?.[cat.key] ?? (cat.inherit || cat.key.startsWith('custom_')?'':0)} onChange={e => updateTier(idx, `fees.${cat.key}`, e.target.value)} className="form-input" />
                           </div>
                         ))}
                       </div>
@@ -428,9 +433,9 @@ export default function EventsAdmin() {
                         <div style={{ marginTop: '10px' }}>
                           <label style={{ fontSize: '12px', fontWeight: 600, color: '#0c3c60', display: 'block', marginBottom: '6px' }}>Default Accommodation Fees</label>
                           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
-                            {FEE_CATEGORIES.filter(c => c.key !== 'international').map(cat => (
+                            {feeCategories.filter(c => c.key !== 'international').map(cat => (
                               <div key={cat.key}><label style={{ fontSize: '11px', color: '#6b7280' }}>{cat.label} (₹)</label>
-                                <input type="number" value={tier.accommodation_fees?.[cat.key] || 0} onChange={e => updateTier(idx, `accommodation_fees.${cat.key}`, e.target.value)} className="form-input" />
+                                <input type="number" min={0} step="0.01" placeholder={cat.inherit?'Inherit '+(tier.accommodation_fees?.member??0):'Set fee'} value={tier.accommodation_fees?.[cat.key] ?? (cat.inherit?'':0)} onChange={e => updateTier(idx, `accommodation_fees.${cat.key}`, e.target.value)} className="form-input" />
                               </div>
                             ))}
                           </div>
@@ -460,7 +465,7 @@ export default function EventsAdmin() {
                       <div style={{ marginBottom: '16px' }}>
                         <label style={{ fontSize: '13px', fontWeight: 600, color: '#0c3c60', display: 'block', marginBottom: '8px' }}>Free Accommodation Categories</label>
                         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                          {FEE_CATEGORIES.filter(c => c.key !== 'international').map(cat => (
+                          {feeCategories.filter(c => c.key !== 'international').map(cat => (
                             <label key={cat.key} style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', padding: '6px 12px', borderRadius: '6px', border: '1px solid #e2e8f0', background: (form.accommodation.free_categories || []).includes(cat.key) ? '#f0fdf4' : 'white' }}>
                               <input type="checkbox" checked={(form.accommodation.free_categories || []).includes(cat.key)} onChange={() => toggleFreeCategory(cat.key)} />
                               <span style={{ fontSize: '13px' }}>{cat.label}</span>
