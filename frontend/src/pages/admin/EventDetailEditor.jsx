@@ -68,7 +68,7 @@ export default function EventDetailEditor() {
   if (!event) return <div className="loading-spinner">Loading...</div>;
 
   return (
-    <div data-testid="event-detail-editor">
+    <div data-testid="event-detail-editor" className="conference-admin-page conference-detail-editor">
       {toast && <div className="toast-success">{toast}</div>}
       <div className="page-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
