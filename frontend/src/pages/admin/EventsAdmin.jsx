@@ -3,6 +3,7 @@ import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { Plus, Edit3, Trash2, Save, X, Calendar, MapPin, Eye, EyeOff, ChevronDown, ChevronUp, Hotel, Users, Upload, Image, FileText, ExternalLink, ClipboardList } from 'lucide-react';
 import ReactQuill from 'react-quill-new';
+import ConferenceConfig from '../../components/admin/ConferenceConfig';
 import 'react-quill-new/dist/quill.snow.css';
 
 // Register Google Fonts in Quill
@@ -33,6 +34,7 @@ export default function EventsAdmin() {
 
   const initForm = {
     title: '', date: '', end_date: '', venue: '', venue_map_link: '', description: '', registration_fee: 0,
+    conference_config: {}, is_visible: false,
     brochure_url: '', status: 'upcoming', image_url: '',
     registration_enabled: false, allow_membership_registration: false,
     fee_tiers: [], accommodation: { ...emptyAccom },
@@ -58,13 +60,14 @@ export default function EventsAdmin() {
   };
 
   const openEdit = (e) => {
+    setActiveSection('basic');
     setEditEvent(e);
     setForm({
       title: e.title, date: e.date, end_date: e.end_date || '', venue: e.venue,
       venue_map_link: e.venue_map_link || '',
       description: e.description || '', registration_fee: e.registration_fee || 0,
       brochure_url: e.brochure_url || '',
-      status: e.status, image_url: e.image_url || '',
+      status: e.status, image_url: e.image_url || '', is_visible: e.is_visible !== false, conference_config: e.conference_config || {},
       registration_enabled: e.registration_enabled || false,
       allow_membership_registration: e.allow_membership_registration || false,
       fee_tiers: e.fee_tiers || [],
@@ -78,8 +81,15 @@ export default function EventsAdmin() {
   };
 
   const deleteEvent = async (id) => {
-    if (!window.confirm('Delete?')) return;
-    await axios.delete(`${API}/admin/events/${id}`, { headers }); fetchEvents();
+    if (!window.confirm('Archive this event? Existing records will be preserved.')) return;
+    try { await axios.delete(`${API}/admin/events/${id}`, {headers}); fetchEvents(); }
+    catch(e) { alert(e.response?.data?.detail || 'Archive failed'); }
+  };
+  const duplicateEvent = e => {
+    openEdit({...e, title: e.title+' (Copy)', status:'draft', is_visible:false, registration_enabled:false,
+      date:'', end_date:'', conference_config:{...(e.conference_config||{}),slug:'',registration_start:'',registration_end:'',abstract_start:'',abstract_end:'',assigned_admin_ids:[]},
+      fee_tiers:(e.fee_tiers||[]).map(t=>({...t,deadline:''}))});
+    setEditEvent(null);
   };
 
   // Fee tier helpers
@@ -167,6 +177,7 @@ export default function EventsAdmin() {
 
   const sections = [
     { id: 'basic', label: 'Basic Info' },
+    { id: 'conference', label: 'Conference360 Settings' },
     { id: 'fees', label: 'Fee Tiers' },
     { id: 'accommodation', label: 'Accommodation' },
     { id: 'hotels', label: 'Premium Hotels' },
@@ -177,7 +188,7 @@ export default function EventsAdmin() {
     <div data-testid="events-admin" style={{ maxWidth: '1100px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
         <h1 style={{ fontFamily: 'Poppins', fontSize: '24px', fontWeight: 700, color: '#0c3c60' }}>Events</h1>
-        <button onClick={() => { setEditEvent(null); setForm(initForm); setShowModal(true); }} className="btn-primary" data-testid="create-event-btn"><Plus size={16} /> Create Event</button>
+        <button onClick={() => { setEditEvent(null); setForm(initForm); setActiveSection('basic'); setShowModal(true); }} className="btn-primary" data-testid="create-event-btn"><Plus size={16} /> Create Event</button>
       </div>
 
       {/* Event List */}
@@ -211,17 +222,19 @@ export default function EventsAdmin() {
               </div>
             </div>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-              <button onClick={async () => { await axios.put(`${API}/admin/events/${e.id}`, { ...e, is_visible: e.is_visible === false ? true : false }); load(); }} style={{ background: e.is_visible !== false ? '#fee2e2' : '#d1fae5', color: e.is_visible !== false ? '#991b1b' : '#065f46', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: 600, fontFamily: 'Poppins' }} data-testid={`toggle-visibility-${e.id}`}>
+              <button onClick={async () => { try { await axios.put(`${API}/admin/events/${e.id}`, { ...e, is_visible: e.is_visible === false ? true : false }, {headers}); fetchEvents(); } catch(err) { alert(err.response?.data?.detail || 'Visibility update failed'); } }} style={{ background: e.is_visible !== false ? '#fee2e2' : '#d1fae5', color: e.is_visible !== false ? '#991b1b' : '#065f46', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: 600, fontFamily: 'Poppins' }} data-testid={`toggle-visibility-${e.id}`}>
                 {e.is_visible !== false ? 'Hide' : 'Show'}
               </button>
               <Link to={`/admin/events/${e.id}/details`} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#f0f9ff', color: '#0369a1', border: '1px solid #bae6fd', padding: '6px 12px', borderRadius: '6px', fontSize: '12px', fontWeight: 600, fontFamily: 'Poppins', textDecoration: 'none', cursor: 'pointer' }} data-testid={`edit-details-${e.id}`}>
                 Edit Details Page
               </Link>
-              {e.registration_enabled && (
+              {(
                 <Link to={`/admin/events/${e.id}/registrations`} className="btn-primary" data-testid={`view-registrations-${e.id}`} style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '13px', padding: '6px 14px' }}>
                   <ClipboardList size={14} /> Registrations
                 </Link>
               )}
+              {e.is_visible !== false && !['draft','archived'].includes(e.status) && <Link className="btn-secondary" to={`/events/${e.conference_config?.slug || e.id}`} target="_blank" rel="noreferrer">Public page</Link>}
+              <button className="btn-secondary" onClick={()=>duplicateEvent(e)}>Duplicate settings</button>
               <button onClick={() => openEdit(e)} className="btn-secondary" data-testid={`edit-event-${e.id}`}><Edit3 size={14} /> Edit</button>
               <button onClick={() => deleteEvent(e.id)} style={{ background: '#fee2e2', color: '#991b1b', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontSize: '13px' }}><Trash2 size={14} /></button>
             </div>
@@ -240,9 +253,9 @@ export default function EventsAdmin() {
             </div>
 
             {/* Section Tabs */}
-            {form.registration_enabled && (
-              <div style={{ display: 'flex', gap: '2px', padding: '8px 24px 0', borderBottom: '1px solid #e2e8f0' }}>
-                {sections.map(s => (
+            {(
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px', padding: '8px 24px 0', borderBottom: '1px solid #e2e8f0' }}>
+                {sections.filter(s=>form.registration_enabled || ['basic','conference'].includes(s.id)).map(s => (
                   <button key={s.id} onClick={() => setActiveSection(s.id)} style={{
                     padding: '8px 16px', fontFamily: 'Poppins', fontSize: '13px', fontWeight: activeSection === s.id ? 600 : 400,
                     color: activeSection === s.id ? '#0c3c60' : '#94a3b8', background: 'none', border: 'none',
@@ -255,7 +268,8 @@ export default function EventsAdmin() {
             {/* Body */}
             <div style={{ padding: '20px 24px', overflowY: 'auto', flex: 1 }}>
               {/* ===== BASIC INFO ===== */}
-              {(activeSection === 'basic' || !form.registration_enabled) && (
+              {activeSection === 'conference' && <ConferenceConfig form={form} setForm={setForm}/>}
+              {activeSection === 'basic' && (
                 <>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                     <div className="form-group"><label className="form-label">Title *</label><input value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} className="form-input" data-testid="event-title-input" /></div>
@@ -264,9 +278,10 @@ export default function EventsAdmin() {
                     <div className="form-group"><label className="form-label">End Date</label><input type="date" value={form.end_date} onChange={e => setForm(f => ({ ...f, end_date: e.target.value }))} className="form-input" /></div>
                     <div className="form-group"><label className="form-label">Status</label>
                       <select value={form.status} onChange={e => setForm(f => ({ ...f, status: e.target.value }))} className="form-input">
-                        <option value="upcoming">Upcoming</option><option value="ongoing">Ongoing</option><option value="past">Past</option>
+                        <option value="draft">Draft</option><option value="upcoming">Upcoming</option><option value="ongoing">Ongoing</option><option value="completed">Completed</option><option value="past">Past (legacy)</option><option value="postponed">Postponed</option><option value="cancelled">Cancelled</option><option value="archived">Archived</option>
                       </select>
                     </div>
+                    <label className="form-group"><input type="checkbox" checked={form.is_visible !== false} onChange={e=>setForm(f=>({...f,is_visible:e.target.checked}))}/> Publish on website</label>
                     <div className="form-group">
                       <label className="form-label"><MapPin size={13} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '4px' }} />Venue Google Maps Link</label>
                       <input value={form.venue_map_link} onChange={e => setForm(f => ({ ...f, venue_map_link: e.target.value }))} className="form-input" placeholder="https://maps.google.com/..." data-testid="venue-map-link" />
