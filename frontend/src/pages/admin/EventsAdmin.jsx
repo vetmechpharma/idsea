@@ -37,7 +37,7 @@ export default function EventsAdmin() {
 
   const initForm = {
     title: '', date: '', end_date: '', venue: '', venue_map_link: '', description: '', registration_fee: 0,
-    conference_config: {}, is_visible: false,
+    conference_config: {}, is_visible: false, lifecycle_reason: '',
     brochure_url: '', status: 'upcoming', image_url: '',
     registration_enabled: false, allow_membership_registration: false,
     fee_tiers: [], accommodation: { ...emptyAccom },
@@ -70,7 +70,7 @@ export default function EventsAdmin() {
       venue_map_link: e.venue_map_link || '',
       description: e.description || '', registration_fee: e.registration_fee || 0,
       brochure_url: e.brochure_url || '',
-      status: e.status, image_url: e.image_url || '', is_visible: e.is_visible !== false, conference_config: e.conference_config || {},
+      lifecycle_reason: '', status: e.status, image_url: e.image_url || '', is_visible: e.is_visible !== false, conference_config: e.conference_config || {},
       registration_enabled: e.registration_enabled || false,
       allow_membership_registration: e.allow_membership_registration || false,
       fee_tiers: e.fee_tiers || [],
@@ -287,6 +287,7 @@ export default function EventsAdmin() {
                         <option value="draft">Draft</option><option value="upcoming">Upcoming</option><option value="ongoing">Ongoing</option><option value="completed">Completed</option><option value="past">Past (legacy)</option><option value="postponed">Postponed</option><option value="cancelled">Cancelled</option><option value="archived">Archived</option>
                       </select>
                     </div>
+                    <div className="form-group"><label className="form-label">Reason for status change</label><input className="form-input" maxLength={500} value={form.lifecycle_reason||''} onChange={e=>setForm(f=>({...f,lifecycle_reason:e.target.value}))} placeholder="Required for cancellation or postponement"/></div>
                     <label className="form-group"><input type="checkbox" checked={form.is_visible !== false} onChange={e=>setForm(f=>({...f,is_visible:e.target.checked}))}/> Publish on website</label>
                     <div className="form-group">
                       <label className="form-label"><MapPin size={13} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '4px' }} />Venue Google Maps Link</label>
