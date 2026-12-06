@@ -14,7 +14,7 @@ import {
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
 const REG_CATEGORIES = [
-  { key: 'member', label: 'IDSEA Member', description: 'Academic / Corporate / Entrepreneur member', feeKey: 'member' },
+  { key: 'member', label: 'IDSEA Member', description: 'Approved IDSEA members', feeKey: 'member' },
   { key: 'non_member', label: 'Non-Member', description: 'General participant (address & ID proof required)', feeKey: 'non_member' },
   { key: 'student', label: 'Student / JRF / SRF / RA / Retired', description: 'College info & bonafide certificate required', feeKey: 'student' },
   { key: 'international', label: 'International Delegate', description: 'Fees in USD, Razorpay payment only', feeKey: 'international' },
@@ -228,7 +228,9 @@ export default function EventRegistrationPage() {
   };
 
   // Validation per step
-  const canProceedStep1 = registrationCategory === 'member' ? !!memberData : !!registrationCategory;
+  const eligibleMemberPlans=info?.event_member_plans||[];
+  const memberPlanAllowed=!!memberData && eligibleMemberPlans.some(p=>p.key===memberData.membership_type);
+  const canProceedStep1 = registrationCategory === 'member' ? memberPlanAllowed : !!registrationCategory;
 
   const canProceedStep2 = useMemo(() => {
     if (!form.name || !form.email || !form.phone) return false;
@@ -641,7 +643,7 @@ export default function EventRegistrationPage() {
                           background: isSelected ? '#f0fdf4' : 'white', transition: 'all 0.2s ease'
                         }}>
                         <div style={{ fontFamily: 'Poppins', fontWeight: 700, fontSize: '14px', color: '#111827', marginBottom: '4px' }}>{cat.label}</div>
-                        <div style={{ fontSize: '12px', color: '#6b7280', marginBottom: '8px' }}>{cat.description}</div>
+                        <div style={{ fontSize: '12px', color: '#6b7280', marginBottom: '8px' }}>{cat.key==='member' ? ((info?.event_member_plans||[]).map(p=>p.label).join(' / ')||'No eligible membership plans') : cat.description}</div>
                         {currentTier && cat.key !== 'member' && (
                           <div style={{ fontFamily: 'Poppins', fontWeight: 800, fontSize: '16px', color: '#0c3c60' }}>
                             {cat.key === 'international' ? '$' : '\u20B9'}{fee.toLocaleString('en-IN')}
@@ -649,7 +651,7 @@ export default function EventRegistrationPage() {
                         )}
                         {cat.key === 'member' && currentTier && (
                           <div style={{ fontSize: '12px', color: '#1e7a4d', fontWeight: 600 }}>
-                            {'\u20B9'}{(currentTier.fees?.member || 0).toLocaleString('en-IN')} (all member types)
+                            {'\u20B9'}{(currentTier.fees?.member || 0).toLocaleString('en-IN')} (eligible member plans)
                           </div>
                         )}
                       </button>
@@ -675,6 +677,7 @@ export default function EventRegistrationPage() {
                 {/* Member Found */}
                 {registrationCategory === 'member' && memberData && (
                   <div style={{ background: '#f0fdf4', borderRadius: '10px', padding: '20px', border: '1px solid #bbf7d0', marginBottom: '16px' }}>
+                    {!memberPlanAllowed && <p role="alert" style={{color:'#b91c1c'}}>This membership plan is not eligible for this event.</p>}
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
                       <CheckCircle size={18} style={{ color: '#1e7a4d' }} />
                       <span style={{ fontFamily: 'Poppins', fontWeight: 700, color: '#1e7a4d', fontSize: '14px' }}>Member Found!</span>
@@ -683,7 +686,7 @@ export default function EventRegistrationPage() {
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '14px' }}>
                       <div><span style={{ color: '#6b7280' }}>Name:</span> <strong>{memberData.name}</strong></div>
                       <div><span style={{ color: '#6b7280' }}>ID:</span> <strong>{memberData.membership_id}</strong></div>
-                      <div><span style={{ color: '#6b7280' }}>Type:</span> <span style={{ textTransform: 'capitalize' }}>{memberData.membership_type}</span></div>
+                      <div><span style={{ color: '#6b7280' }}>Type:</span> <span style={{ textTransform: 'capitalize' }}>{(info?.membership_plans||[]).find(p=>p.key===memberData.membership_type)?.label || memberData.membership_type}</span></div>
                       <div><span style={{ color: '#6b7280' }}>Org:</span> {memberData.organization}</div>
                     </div>
                     {currentTier && (
