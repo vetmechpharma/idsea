@@ -7,7 +7,7 @@ const SITE_NAME = 'IDSEA';
 
 let seoCache = {};
 
-export default function SEOHead({ page, fallback = {}, preferFallback = false, noIndex = false }) {
+export default function SEOHead({ page, fallback = {}, preferFallback = false, noIndex = false, structuredData = null }) {
   const [seo, setSeo] = useState(seoCache[page] || {});
   const [cms, setCms] = useState(seoCache['_cms'] || {});
 
@@ -56,8 +56,9 @@ export default function SEOHead({ page, fallback = {}, preferFallback = false, n
       {/* Twitter */}
       <meta name="twitter:card" content={fallback.ogImage ? "summary_large_image" : "summary"} />
       {fallback.ogImage && <meta name="twitter:image" content={fallback.ogImage} />}
-      <meta name="twitter:title" content={title} />
-      <meta name="twitter:description" content={description} />
+      {structuredData && <script type="application/ld+json">{JSON.stringify(structuredData).replace(/</g, "\\u003c")}</script>}
+      <meta name="twitter:title" content={ogTitle} />
+      <meta name="twitter:description" content={ogDescription} />
     </Helmet>
   );
 }
