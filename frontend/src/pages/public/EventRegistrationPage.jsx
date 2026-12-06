@@ -316,7 +316,7 @@ export default function EventRegistrationPage() {
     <div className="admin-card" style={{background:'white',padding:20,borderRadius:12}}>
       <button type="button" className="btn-secondary" onClick={()=>{setRecovery(false);setRecovered(null);setEventAccessToken('')}}>Back to registration</button>
       {!recovered?<EventEmailVerification eventId={eventId} purpose="recovery" onVerified={r=>{setRecovered(r.registration);setEventAccessToken(r.token)}}/>:<>
-      <h2>Existing registration</h2><p>{recovered.name}</p><p>Payment status: {recovered.payment_status}</p><p>Saved amount: {recovered.currency||(recovered.registration_category==='international'?'USD':'INR')} {recovered.total_amount}</p>
+      <h2>Existing registration</h2><p>{recovered.name}</p>{recovered.delegate_id&&<p><strong>Delegate ID: {recovered.delegate_id}</strong></p>}<p>Payment status: {recovered.payment_status}</p><p>Saved amount: {recovered.currency||(recovered.registration_category==='international'?'USD':'INR')} {recovered.total_amount}</p>
       {['pending','rejected'].includes(recovered.payment_status)&&recovered.total_amount>0?<><p style={{fontSize:13,color:'#92400e'}}>If you have already paid or money was debited, contact IDSEA before retrying.</p><PaymentPage amount={recovered.total_amount} name={recovered.name} email={recovered.email} phone={recovered.phone} purpose="event_registration" eventRegistrationId={recovered.id} eventAccessToken={eventAccessToken} currency={recovered.currency||(recovered.registration_category==='international'?'USD':'INR')} isInternational={(recovered.currency||(recovered.registration_category==='international'?'USD':'INR'))==='USD'} onSuccess={method=>setRecovered(r=>({...r,payment_status:method==='razorpay'?'paid':'verification_pending'}))} onCancel={()=>setRecovered(null)}/></>:<p>No further payment is available for this registration at present.</p>}
       </>}
     </div></div><PublicFooter/></div>
@@ -348,6 +348,7 @@ export default function EventRegistrationPage() {
           <p style={{ color: '#6b7280', fontSize: '14px', marginBottom: '24px' }}>You have been registered for <strong>{info?.title}</strong>.</p>
           <div style={{ background: '#f0f9ff', borderRadius: '10px', padding: '20px', textAlign: 'left', marginBottom: '24px' }}>
             <div style={{ display: 'grid', gap: '8px', fontSize: '14px' }}>
+              {regResult?.delegate_id&&<div><span style={{ color: '#6b7280' }}>Delegate ID:</span> <strong>{regResult.delegate_id}</strong></div>}
               <div><span style={{ color: '#6b7280' }}>Name:</span> <strong>{regResult?.name}</strong></div>
               <div><span style={{ color: '#6b7280' }}>Category:</span> <strong style={{ textTransform: 'capitalize' }}>{regResult?.registration_category?.replace('_', ' ')}</strong></div>
               <div><span style={{ color: '#6b7280' }}>Registration Fee:</span> <strong>{currSym}{regResult?.registration_fee}</strong></div>
