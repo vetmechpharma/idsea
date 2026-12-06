@@ -382,14 +382,14 @@ export default function MembershipApplyPage() {
           {plansLoading ? (
             <div style={{ textAlign: 'center', padding: '30px', color: '#6b7280' }}><Loader2 size={24} className="animate-spin" style={{ margin: '0 auto 8px' }} /> Loading plans...</div>
           ) : (
-            <div style={{ marginBottom: '28px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px' }} data-testid="plans-grid">
+            <div className="idsea-membership-cards idsea-membership-cards--apply" style={{ marginBottom: '28px' }} data-testid="plans-grid">
               {plans.map(plan => {
                 const prefix = PREFIX_MAP[plan.key] || 'MEM';
                 const isIntl = plan.key === 'international';
                 const planFee = isIntl ? plan.fee_usd : plan.fee_inr;
                 const sym = isIntl ? '$' : '\u20B9';
                 return (
-                  <div key={plan.key} onClick={() => setForm(f => ({ ...f, membership_type: plan.key, ...((plan.form_profile || (plan.key==='farmer'?'farmer':'standard'))==='farmer'&&!['Mr.','Mrs.','Ms.'].includes(f.prefix)?{prefix:'Mr.'}:{}) }))} data-testid={`membership-type-${plan.key}`} style={{
+                  <div key={plan.key} onClick={() => setForm(f => ({ ...f, membership_type: plan.key, ...((plan.form_profile || (plan.key==='farmer'?'farmer':'standard'))==='farmer'&&!['Mr.','Mrs.','Ms.'].includes(f.prefix)?{prefix:'Mr.'}:{}) }))} data-testid={`membership-type-${plan.key}`} className="idsea-membership-card" style={{
                     background: 'white', borderRadius: '12px', padding: '20px', cursor: 'pointer',
                     border: form.membership_type === plan.key ? `2px solid ${isIntl ? '#1e40af' : '#1e7a4d'}` : '2px solid #e5e7eb',
                     boxShadow: form.membership_type === plan.key ? `0 4px 12px ${isIntl ? 'rgba(30,64,175,0.15)' : 'rgba(30,122,77,0.15)'}` : '0 2px 6px rgba(0,0,0,0.05)',
@@ -398,14 +398,14 @@ export default function MembershipApplyPage() {
                     {isIntl && <div style={{ position: 'absolute', top: '10px', right: '10px' }}><Globe size={16} style={{ color: '#1e40af' }} /></div>}
                     <div style={{ fontFamily: 'Poppins, sans-serif', fontWeight: 700, fontSize: '14px', color: '#111827', marginBottom: '4px' }}>{plan.label}</div>
                     <div style={{ fontSize: '22px', fontWeight: 800, color: isIntl ? '#1e40af' : '#1e7a4d', fontFamily: 'Poppins, sans-serif', marginBottom: '4px' }}>{sym}{planFee.toLocaleString()}</div>
-                    <div style={{ fontSize: '12px', color: '#9ca3af', fontFamily: 'Inter, sans-serif', marginBottom: '6px' }}>{plan.description}</div>
+                    <div style={{ fontSize: '12px', color: '#64748b', fontFamily: 'Inter, sans-serif', marginBottom: '12px' }}>{plan.description}</div>
                     {/* Validity Badge */}
-                    <div style={{
+                    <div className="idsea-membership-validity" style={{
                       textAlign: 'center', padding: '4px 8px', borderRadius: '6px',
                       background: (plan.validity_months || 0) > 0 ? '#fffbeb' : '#f0fdf4',
                       border: (plan.validity_months || 0) > 0 ? '1px solid #fde68a' : '1px solid #bbf7d0',
                     }}>
-                      <span style={{ fontSize: '10px', fontWeight: 700, fontFamily: 'Poppins, sans-serif', color: (plan.validity_months || 0) > 0 ? '#92400e' : '#065f46' }}>
+                      <span style={{ fontSize: '11px', fontWeight: 700, fontFamily: 'Poppins, sans-serif', color: (plan.validity_months || 0) > 0 ? '#92400e' : '#065f46' }}>
                         {(plan.validity_months || 0) > 0 ? ((plan.validity_months >= 12 ? `${Math.round(plan.validity_months / 12)} Year${plan.validity_months >= 24 ? 's' : ''}` : `${plan.validity_months} Month${plan.validity_months > 1 ? 's' : ''}`) + ' Membership') : 'Lifetime Membership'}
                       </span>
                     </div>
