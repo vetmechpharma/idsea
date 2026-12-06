@@ -1,7 +1,11 @@
-import React from 'react';
+import React,{useEffect,useState} from 'react';
+import axios from 'axios';
+const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 const defaults=[['member','IDSEA Member'],['non_member','Non-Member'],['student','Student / JRF / SRF / RA / Retired'],['international','International Delegate']];
 export default function RegistrationMaster({form,setForm}){
  const master=form.registration_master||{}, fields=master.fields||[], categories=master.categories||{};
+ const [plans,setPlans]=useState([]),[planError,setPlanError]=useState('');
+ useEffect(()=>{let active=true;axios.get(API+'/public/membership-plans').then(r=>{if(active)setPlans(r.data||[])}).catch(()=>{if(active)setPlanError('Unable to load membership plans. Reopen this tab to retry.')});return()=>{active=false};},[]);
  const update=(key,value)=>setForm(f=>({...f,registration_master:{...(f.registration_master||{}),[key]:value}}));
  const category=(key,change)=>update('categories',{...categories,[key]:{...categories[key],...change}});
  const edit=(i,change)=>update('fields',fields.map((x,j)=>i===j?{...x,...change}:x));
@@ -10,6 +14,9 @@ export default function RegistrationMaster({form,setForm}){
  return <div className="conference-admin-page">
  <h3>Registration categories</h3><p>Customize labels and availability of the existing categories. Pricing and eligibility continue to use their existing category keys.</p>
  {defaults.map(([key,label])=><div key={key} className="admin-card" style={{marginBottom:8}}><label><input type="checkbox" checked={categories[key]?.enabled!==false} onChange={e=>category(key,{enabled:e.target.checked})}/> Enabled</label><label style={{display:'block'}}>Category label<input className="form-input" maxLength={120} value={categories[key]?.label??label} onChange={e=>category(key,{label:e.target.value})}/></label><small>Fee key: {key}</small></div>)}
+ <h3>Linked IDSEA membership plans</h3><p>Active membership plans automatically appear here. New plans are eligible by default and use the existing IDSEA Member event fee. Turn off individual plans only if this event excludes them.</p>
+ {planError&&<p role="alert">{planError}</p>}
+ {plans.map(p=><label key={p.key} style={{display:'flex',gap:8,alignItems:'center',padding:10,borderBottom:'1px solid #e2e8f0'}}><input type="checkbox" checked={master.member_plans?.[p.key]?.enabled!==false} onChange={e=>update('member_plans',{...(master.member_plans||{}),[p.key]:{enabled:e.target.checked}})}/>{p.label||p.key}</label>)}
  <h3>Additional registration questions</h3><p>Standard contact, membership and eligibility fields remain unchanged. Do not collect passwords, payment details or sensitive identity numbers in custom questions.</p>
  {fields.map((f,i)=><div key={f.key} className="admin-card" style={{marginBottom:10}}><div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}}><label>Question<input className="form-input" maxLength={120} value={f.label} onChange={e=>edit(i,{label:e.target.value})}/></label><label>Field type<select className="form-input" value={f.type} onChange={e=>edit(i,{type:e.target.value,options:[]})}>{['text','textarea','select','checkbox','date','number'].map(t=><option key={t}>{t}</option>)}</select></label></div>
  {f.type==='select'&&<label>Options (one per line)<textarea className="form-input" value={(f.options||[]).join('\n')} onChange={e=>edit(i,{options:e.target.value.split('\n')})}/></label>}
