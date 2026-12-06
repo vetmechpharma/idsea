@@ -224,6 +224,7 @@ class AccommodationConfig(BaseModel):
 class Event(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     title: str
+    conference_config: Optional[dict] = None
     date: str
     end_date: Optional[str] = ""
     venue: str
@@ -247,6 +248,7 @@ class Event(BaseModel):
 
 class EventCreate(BaseModel):
     title: str
+    conference_config: Optional[dict] = None
     date: str
     end_date: Optional[str] = ""
     venue: str
@@ -1513,33 +1515,115 @@ async def public_upload_college_id(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
 
 
+# Conference360 configuration is optional for legacy events.
+CONFERENCE_MODULES = ("registration", "payments", "international", "abstracts", "review",
+    "programme", "speakers", "delegate_cards", "attendance", "session_attendance",
+    "sponsors", "exhibition", "accommodation", "travel", "food", "kits", "feedback",
+    "certificates", "awards", "proceedings", "finance", "streaming")
+
+def event_registration_open(event, today=None):
+    if not event.get("registration_enabled") or event.get("is_visible") is False:
+        return False
+    if event.get("status") in ("completed", "past", "cancelled", "postponed", "archived", "draft"):
+        return False
+    config = event.get("conference_config") or {}
+    if config.get("modules", {}).get("registration") is False:
+        return False
+    today = today or datetime.now(timezone(timedelta(hours=5, minutes=30))).date().isoformat()
+    return not ((config.get("registration_start") and today < config["registration_start"]) or
+                (config.get("registration_end") and today > config["registration_end"]))
+
+def public_event_payload(event):
+    event = dict(event)
+    event["registration_enabled"] = event_registration_open(event)
+    config = dict(event.get("conference_config") or {})
+    config.pop("assigned_admin_ids", None)
+    event["conference_config"] = config
+    return event
+
+def event_public_query(event_id):
+    return {"$or": [{"id": event_id}, {"conference_config.slug": event_id}],
+            "is_visible": {"$ne": False}, "status": {"$nin": ["draft", "archived"]}}
+
+def validate_conference_config(data):
+    c = data.get("conference_config")
+    if c is None:
+        return
+    if not isinstance(c, dict):
+        raise HTTPException(400, "Invalid conference configuration")
+    allowed = {"short_name", "event_type", "mode", "level", "theme", "slug", "registration_start",
+        "registration_end", "abstract_start", "abstract_end", "organizer", "collaborators",
+        "seo_title", "seo_description", "seo_keywords", "og_image", "og_title", "og_description",
+        "modules", "venues", "assigned_admin_ids"}
+    if set(c) - allowed:
+        raise HTTPException(400, "Unknown conference configuration fields")
+    for key, value in c.items():
+        if key not in ("modules", "venues", "assigned_admin_ids") and (not isinstance(value, str) or len(value) > 2000):
+            raise HTTPException(400, f"Invalid {key}")
+    for key in ("registration_start", "registration_end", "abstract_start", "abstract_end"):
+        if c.get(key):
+            try:
+                datetime.strptime(c[key], "%Y-%m-%d")
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", c[key]):
+                    raise ValueError()
+            except ValueError:
+                raise HTTPException(400, f"Invalid date: {key}")
+    for start, end in (("registration_start", "registration_end"), ("abstract_start", "abstract_end")):
+        if c.get(start) and c.get(end) and c[start] > c[end]:
+            raise HTTPException(400, f"{end} must not precede {start}")
+    if c.get("slug") and (not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", c["slug"]) or len(c["slug"]) > 100):
+        raise HTTPException(400, "Slug must contain lowercase letters, numbers and hyphens")
+    modules = c.get("modules", {})
+    if not isinstance(modules, dict) or any(k not in CONFERENCE_MODULES or type(v) is not bool for k,v in modules.items()):
+        raise HTTPException(400, "Invalid module switches")
+    for key in ("venues", "assigned_admin_ids"):
+        value = c.get(key, [])
+        if not isinstance(value, list) or len(value) > 100 or any(not isinstance(v, str) or len(v)>500 for v in value):
+            raise HTTPException(400, f"Invalid {key}")
+    if c.get("mode") and c["mode"] not in ("physical", "virtual", "hybrid"):
+        raise HTTPException(400, "Invalid event mode")
+
+async def validate_event_config_write(data, event_id=None):
+    validate_conference_config(data)
+    c = data.get("conference_config") or {}
+    slug = c.get("slug")
+    if slug and await db.events.find_one({"id": {"$ne": event_id}, "$or": [{"id": slug}, {"conference_config.slug": slug}]}):
+        raise HTTPException(409, "Event slug already exists")
+    if data.get("date") and data.get("end_date") and data["date"] > data["end_date"]:
+        raise HTTPException(400, "Event end date must not precede start date")
+
 @api_router.get("/public/events")
 async def get_public_events():
-    return await db.events.find({"is_visible": {"$ne": False}}, {"_id": 0}).sort("date", -1).to_list(100)
+    return [public_event_payload(e) for e in await db.events.find({"is_visible": {"$ne": False}, "status": {"$nin": ["draft", "archived"]}}, {"_id": 0}).sort("date", -1).to_list(100)]
 
 
 @api_router.get("/public/events/{event_id}")
 async def get_public_event(event_id: str):
-    event = await db.events.find_one({"id": event_id}, {"_id": 0})
+    event = await db.events.find_one(event_public_query(event_id), {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
-    return event
+    return public_event_payload(event)
 
 
 @api_router.get("/public/events/{event_id}/details")
 async def get_public_event_details(event_id: str):
-    doc = await db.event_details.find_one({"event_id": event_id}, {"_id": 0})
-    return doc or {"event_id": event_id}
+    event = await db.events.find_one(event_public_query(event_id), {"_id": 0})
+    if not event:
+        raise HTTPException(404, "Event not found")
+    doc = await db.event_details.find_one({"event_id": event["id"]}, {"_id": 0})
+    return doc or {"event_id": event["id"]}
 
 
 @api_router.get("/admin/events/{event_id}/details")
 async def get_admin_event_details(event_id: str, admin=Depends(get_current_admin)):
+    check_permission(admin, "events")
     doc = await db.event_details.find_one({"event_id": event_id}, {"_id": 0})
     return doc or {"event_id": event_id}
 
 
 @api_router.put("/admin/events/{event_id}/details")
 async def update_admin_event_details(event_id: str, data: dict, admin=Depends(get_current_admin)):
+    check_permission(admin, "events")
     data["event_id"] = event_id
     data["updated_at"] = now_iso()
     await db.event_details.update_one(
@@ -1748,7 +1832,7 @@ Sitemap: {base_url}/api/public/sitemap.xml
 @api_router.get("/public/sitemap.xml")
 async def get_sitemap_xml():
     from fastapi.responses import Response
-    base_url = "https://idsea.org"
+    base_url = "https://idsea.in"
     pages = [
         {"loc": "/", "priority": "1.0", "changefreq": "weekly"},
         {"loc": "/about", "priority": "0.9", "changefreq": "monthly"},
@@ -1760,6 +1844,11 @@ async def get_sitemap_xml():
         {"loc": "/contact", "priority": "0.7", "changefreq": "yearly"},
         {"loc": "/apply", "priority": "0.8", "changefreq": "monthly"},
     ]
+    from urllib.parse import quote
+    async for event in db.events.find({"is_visible": {"$ne": False}, "status": {"$nin": ["draft", "archived"]}}, {"id": 1, "conference_config.slug": 1}):
+        key = (event.get("conference_config") or {}).get("slug") or event.get("id")
+        if key:
+            pages.append({"loc": "/events/" + quote(str(key), safe=""), "priority": "0.8", "changefreq": "weekly"})
     urls = ""
     for p in pages:
         urls += f"""  <url>
@@ -2325,12 +2414,16 @@ async def send_renewal_reminders(data: dict, background_tasks: BackgroundTasks, 
 
 @api_router.get("/admin/events")
 async def admin_get_events(admin=Depends(get_current_admin)):
+    check_permission(admin, "events")
     return await db.events.find({}, {"_id": 0}).sort("date", -1).to_list(200)
 
 
 @api_router.post("/admin/events")
 async def admin_create_event(data: EventCreate, background_tasks: BackgroundTasks, admin=Depends(get_current_admin)):
-    event = Event(**data.model_dump())
+    check_permission(admin, "events")
+    payload = data.model_dump()
+    await validate_event_config_write(payload)
+    event = Event(**payload)
     await db.events.insert_one(event.model_dump())
     return event.model_dump()
 
@@ -2358,14 +2451,24 @@ async def close_event(event_id: str, background_tasks: BackgroundTasks, admin=De
 
 @api_router.put("/admin/events/{event_id}")
 async def admin_update_event(event_id: str, data: EventCreate, admin=Depends(get_current_admin)):
-    await db.events.update_one({"id": event_id}, {"$set": data.model_dump()})
+    check_permission(admin, "events")
+    payload = data.model_dump()
+    if "conference_config" not in data.model_fields_set:
+        payload.pop("conference_config", None)
+    await validate_event_config_write(payload, event_id)
+    result = await db.events.update_one({"id": event_id}, {"$set": payload})
+    if not result.matched_count:
+        raise HTTPException(404, "Event not found")
     return {"message": "Event updated"}
 
 
 @api_router.delete("/admin/events/{event_id}")
 async def admin_delete_event(event_id: str, admin=Depends(get_current_admin)):
-    await db.events.delete_one({"id": event_id})
-    return {"message": "Event deleted"}
+    check_permission(admin, "events")
+    result = await db.events.update_one({"id": event_id}, {"$set": {"status": "archived", "is_visible": False, "registration_enabled": False}})
+    if not result.matched_count:
+        raise HTTPException(404, "Event not found")
+    return {"message": "Event archived"}
 
 
 # =================== EVENT REGISTRATION ===================
@@ -2378,7 +2481,7 @@ async def get_event_registration_info(event_id: str):
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
-    if not event.get("registration_enabled"):
+    if not event_registration_open(event):
         raise HTTPException(status_code=400, detail="Registration not enabled for this event")
     # Get membership plans from DB
     plans = await db.membership_plans.find({}, {"_id": 0}).to_list(100)
@@ -2427,7 +2530,7 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
-    if not event.get("registration_enabled"):
+    if not event_registration_open(event):
         raise HTTPException(status_code=400, detail="Registration not enabled")
 
     # Duplicate check: if same email already registered for this event, return existing registration
