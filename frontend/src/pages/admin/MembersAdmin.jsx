@@ -305,7 +305,7 @@ export default function MembersAdmin() {
                         </div>
                       </div>
                     </td>
-                    <td><span className={`badge badge-${m.membership_type}`}>{m.membership_type}</span></td>
+                    <td><span className={`badge badge-${m.membership_type}`}>{m.membership_plan_label||m.membership_type}</span></td>
                     <td style={{ fontSize: '13px', color: '#6b7280', maxWidth: '160px' }}>{m.farm_name || m.organization || '-'}</td>
                     <td style={{ fontSize: '13px', color: '#6b7280' }}>{m.state || m.permanent_address?.state || '-'}</td>
                     <td><span className={`badge badge-${m.payment_status}`}>{m.payment_status}</span></td>
@@ -397,7 +397,7 @@ export default function MembersAdmin() {
             </div>
             <div style={{ display: 'grid', gap: '8px', fontSize: '13px' }}>
               {[
-                ['Membership Type', planOptions(detailModal.membership_type).find(p => p.value === detailModal.membership_type)?.label || detailModal.membership_type],
+                ['Membership Type', detailModal.membership_plan_label || planOptions(detailModal.membership_type).find(p => p.value === detailModal.membership_type)?.label || detailModal.membership_type],
                  ['Validity', detailModal.validity_end ? `${detailModal.validity_start ? new Date(detailModal.validity_start).toLocaleDateString('en-IN') + ' - ' : ''}${new Date(detailModal.validity_end).toLocaleDateString('en-IN')}` : 'Not set / Lifetime'],
                 ...((detailModal.application_form_profile==='farmer'||farmerProfile(detailModal.membership_type))?[['Farm Name',detailModal.farm_name||'Not provided']]:[['Qualification',detailModal.qualification],['Specialization',detailModal.specialization],['Organization',detailModal.organization]]),
                 ['Payment Status', detailModal.payment_status],
