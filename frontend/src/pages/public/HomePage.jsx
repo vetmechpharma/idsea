@@ -110,6 +110,7 @@ export default function HomePage() {
   const [pc, setPc] = useState(null);
   const [memberStats, setMemberStats] = useState(null);
   const memberBreakdown = membershipStatCards(plans, memberStats?.categories);
+  const unmatchedMembers = memberBreakdown.unmatched + Number(memberStats?.unmatched || 0);
 
   useEffect(() => {
     axios.get(`${API}/public/stats`).then(r => setStats(r.data)).catch(() => {});
@@ -456,7 +457,7 @@ export default function HomePage() {
                 );
               })}
             </div>
-            {planLoadState==='loaded'&&memberBreakdown.unmatched>0&&<p style={{fontSize:'12px',color:'#64748b',marginTop:'16px'}}>Total includes {memberBreakdown.unmatched.toLocaleString()} registrations outside the current membership categories.</p>}
+            {planLoadState==='loaded'&&unmatchedMembers>0&&<p style={{fontSize:'12px',color:'#64748b',marginTop:'16px'}}>Total includes {unmatchedMembers.toLocaleString()} registrations outside the current membership categories.</p>}
           </div>
         </section>
       )}
