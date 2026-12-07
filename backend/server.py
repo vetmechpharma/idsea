@@ -1430,7 +1430,7 @@ def membership_student_format(value,plan=None):
 async def get_public_member_stats(approved_only: bool = False):
     query={"status":"approved"} if approved_only else {}
     plans=await membership_catalogue_all()
-    active=[p for p in plans if p.get("enabled") is not False and p.get("key")]
+    active=[p for p in plans if p.get("enabled") is True and p.get("key")]
     results=await db.members.aggregate([{"$match":query},{"$group":{"_id":"$membership_type","count":{"$sum":1}}}]).to_list(None)
     counts={p["key"]:0 for p in active}
     unmatched=0
@@ -2215,7 +2215,12 @@ async def admin_get_members(
             {"email": {"$regex": search, "$options": "i"}},
             {"organization": {"$regex": search, "$options": "i"}}
         ]
-    return await db.members.find(query, {"_id": 0}).to_list(1000)
+    members=await db.members.find(query, {"_id": 0}).to_list(1000)
+    plans=await membership_catalogue_all()
+    for member in members:
+        plan=resolve_membership_plan(member.get("membership_type"),plans)
+        if plan: member["membership_plan_label"]=plan.get("label") or plan["key"]
+    return members
 
 
 @api_router.get("/admin/members/{member_id}")
@@ -2775,9 +2780,15 @@ async def conference_dashboard(event_id: str, admin=Depends(get_current_admin)):
     categories = await db.event_registrations.aggregate([{"$match": query},{"$group":{"_id":"$registration_category","count":{"$sum":1}}}]).to_list(None)
     currencies = await db.event_registrations.aggregate([{"$match":query},{"$lookup":{"from":"payments","localField":"id","foreignField":"event_registration_id","as":"payments"}},{"$unwind":"$payments"},{"$match":{"payments.status":"paid"}},{"$group":{"_id":"$payments.currency","amount":{"$sum":"$payments.amount"}}}]).to_list(None)
     member_plan_counts=await db.event_registrations.aggregate([{"$match":{**query,"is_member":True,"member_category":{"$exists":True,"$nin":["",None]}}},{"$group":{"_id":"$member_category","count":{"$sum":1}}}]).to_list(None)
-    plan_labels={p["key"]:p.get("label") or p["key"] for p in await db.membership_plans.find({},{"_id":0,"key":1,"label":1}).to_list(None) if p.get("key")}
+    plans=await membership_catalogue_all()
+    combined={}
     for row in member_plan_counts:
-        row["label"]=plan_labels.get(row["_id"],row["_id"])
+        plan=resolve_membership_plan(row["_id"],plans)
+        key=(plan or {}).get("key") or row["_id"]
+        if key not in combined:
+            combined[key]={"_id":key,"label":(plan or {}).get("label") or key,"count":0}
+        combined[key]["count"]+=row["count"]
+    member_plan_counts=list(combined.values())
     trend = await db.event_registrations.aggregate([{"$match":{**query,"created_at":{"$type":"string"}}},{"$group":{"_id":{"$substrBytes":["$created_at",0,10]},"count":{"$sum":1}}},{"$sort":{"_id":-1}},{"$limit":90}]).to_list(90)
     permissions = (event.get("conference_config") or {}).get("staff_permissions",{}).get(admin["id"],["view","preview","registrations","export"]) if admin.get("role")=="conference_staff" else ["view","preview","registrations","export"]
     return {"member_plan_counts":member_plan_counts,"trend":list(reversed(trend)),"permissions":permissions,"event":public_event_payload(event),"registration_count":registrations,"paid_count":paid,
@@ -3369,7 +3380,7 @@ async def get_delegate_profile(event_id:str,reg_id:str,admin=Depends(get_current
     payments=await db.payments.find({"event_registration_id":reg_id},payment_fields).sort("created_at",-1).limit(200).to_list(200)
     certificates=await db.certificate_records.find({"event_id":event_id,"registration_id":reg_id},{"_id":0,"cert_id":1,"type":1,"issued_date":1}).sort("issued_date",-1).limit(100).to_list(100)
     communications=await db.event_delegate_activity.find({"event_id":event_id,"registration_id":reg_id},{"_id":0,"action":1,"channel":1,"status":1,"actor":1,"created_at":1}).sort("created_at",-1).limit(100).to_list(100)
-    plan=await db.membership_plans.find_one({"key":reg.get("member_category")},{"_id":0,"label":1}) if reg.get("member_category") else None
+    plan=resolve_membership_plan(reg.get("member_category"),await membership_catalogue_all()) if reg.get("member_category") else None
     group=await db.event_delegate_groups.find_one({"event_id":event_id,"registration_ids":reg_id},{"_id":0,"id":1,"name":1})
     return {"group":group,"event":{"id":event_id,"title":event.get("title"),"date":event.get("date"),"venue":event.get("venue")},"registration":reg,"payments":payments,"certificates":certificates,"communications":communications,"member_plan_label":(plan or {}).get("label") or reg.get("member_category",""),"can_assign_id":admin.get("role")!="conference_staff"}
 
@@ -3393,6 +3404,12 @@ async def assign_legacy_delegate_id(event_id:str,reg_id:str,admin=Depends(get_cu
 async def admin_get_event_registrations(event_id: str, admin=Depends(get_current_admin)):
     await require_event_access(admin,event_id,"registrations")
     regs = await db.event_registrations.find({"event_id": event_id}, {"_id": 0}).sort("created_at", -1).to_list(5000)
+    plans=await membership_catalogue_all()
+    for reg in regs:
+        plan=resolve_membership_plan(reg.get("member_category"),plans)
+        if plan:
+            reg["member_plan_key"]=plan["key"]
+            reg["member_plan_label"]=plan.get("label") or plan["key"]
     return regs
 
 
@@ -5352,7 +5369,7 @@ async def export_members_excel(status: Optional[str] = None, membership_type: Op
     if status:
         query["status"] = status
     if membership_type:
-        query["membership_type"] = membership_type
+        query["membership_type"] = await membership_filter_value(membership_type)
     members = await db.members.find(query, {"_id": 0}).sort("created_at", -1).to_list(5000)
 
     wb = openpyxl.Workbook()
@@ -5398,7 +5415,7 @@ async def export_members_pdf(status: Optional[str] = None, membership_type: Opti
     if status:
         query["status"] = status
     if membership_type:
-        query["membership_type"] = membership_type
+        query["membership_type"] = await membership_filter_value(membership_type)
     members = await db.members.find(query, {"_id": 0}).sort("created_at", -1).to_list(5000)
 
     buf = io.BytesIO()
@@ -7526,17 +7543,8 @@ async def startup_event():
     asyncio.create_task(student_expiry_checker())
     logging.info("Student membership expiry checker started")
 
-    # Seed default membership ID prefixes if missing
-    for mtype, prefix in DEFAULT_ID_PREFIXES.items():
-        # Skip "student" if "students_membership" exists (avoid duplicates)
-        if mtype == "student":
-            existing_alt = await db.membership_id_config.find_one({"type": "students_membership"})
-            if existing_alt:
-                continue
-        existing = await db.membership_id_config.find_one({"type": mtype})
-        if not existing:
-            await db.membership_id_config.insert_one({"type": mtype, "prefix": prefix})
-            logging.info(f"Seeded membership ID prefix: {mtype} = {prefix}")
+    # Defaults are resolved at read time; do not re-create legacy alias rows on startup.
+    # Existing configured prefixes are retained, including historical student sequences.
 
     if not await db.admins.find_one({"email": "admin@idsea.org"}):
         await db.admins.insert_one(AdminUser(
