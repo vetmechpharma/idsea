@@ -38,7 +38,7 @@ export default function EventRegistrations() {
   const [memberPlans,setMemberPlans]=useState([]);
   useEffect(()=>{let active=true;axios.get(API+'/public/membership-plans').then(r=>{if(active)setMemberPlans(r.data||[])}).catch(()=>{});return()=>{active=false};},[]);
   const planLabel=key=>memberPlans.find(p=>p.key===key)?.label||key;
-  const planKeys=[...new Set([...memberPlans.map(p=>p.key),...regs.map(r=>r.member_category).filter(Boolean)])];
+  const planKeys=[...new Set([...memberPlans.map(p=>p.key),...regs.map(r=>r.member_plan_key||r.member_category).filter(Boolean)])];
   const [filterAccom, setFilterAccom] = useState('');
   const [filterRoom, setFilterRoom] = useState('');
   const [showFilters, setShowFilters] = useState(false);
@@ -92,7 +92,7 @@ export default function EventRegistrations() {
     }
     if (filterPayment) list = list.filter(r => r.payment_status === filterPayment);
     if (filterCategory) list = list.filter(r => r.registration_category === filterCategory);
-    if (filterMemberPlan) list = list.filter(r => r.member_category === filterMemberPlan);
+    if (filterMemberPlan) list = list.filter(r => (r.member_plan_key||r.member_category) === filterMemberPlan);
     if (filterAccom) list = list.filter(r => r.accommodation_choice === filterAccom);
     if (filterRoom === 'assigned') list = list.filter(r => r.assigned_room_no);
     if (filterRoom === 'unassigned') list = list.filter(r => !r.assigned_room_no && r.accommodation_choice && r.accommodation_choice !== 'self' && r.accommodation_choice !== 'none');
@@ -316,7 +316,7 @@ export default function EventRegistrations() {
                     {reg.member_id && <div style={{ fontSize: '10px', color: '#6b7280', fontFamily: 'monospace' }}>ID: {reg.member_id}</div>}
                   </button>
                 </td>
-                <td><CatBadge cat={reg.registration_category} />{reg.member_category&&<div style={{fontSize:12,marginTop:4}}>{planLabel(reg.member_category)}</div>}</td>
+                <td><CatBadge cat={reg.registration_category} />{reg.member_category&&<div style={{fontSize:12,marginTop:4}}>{reg.member_plan_label||planLabel(reg.member_category)}</div>}</td>
                 <td>
                   <span style={{ fontSize: '12px', color: ACCOM_MAP[reg.accommodation_choice]?.color || '#6b7280', fontWeight: 600 }}>
                     {ACCOM_MAP[reg.accommodation_choice]?.label || reg.accommodation_choice || '—'}
@@ -379,7 +379,7 @@ export default function EventRegistrations() {
                 <Row label="Qualification" value={showDetail.qualification} />
                 <Row label="Organization" value={showDetail.organization} />
                 {showDetail.is_member && <Row label="Member ID" value={showDetail.member_id} />}
-                {showDetail.is_member && <Row label="Member Type" value={planLabel(showDetail.member_category)} />}
+                {showDetail.is_member && <Row label="Member Type" value={showDetail.member_plan_label||planLabel(showDetail.member_category)} />}
               </Section>
 
               {showDetail.custom_responses?.length>0 && <Section title="Additional registration information">{showDetail.custom_responses.map(r=><Row key={r.key} label={r.label} value={typeof r.value==='boolean'?(r.value?'Yes':'No'):r.value}/>)}</Section>}
