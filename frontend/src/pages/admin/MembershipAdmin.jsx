@@ -296,7 +296,7 @@ export default function MembershipAdmin() {
               padding: '14px 18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center'
             }}>
               <div style={{ flex: 1 }}>
-                <div style={{ fontFamily: 'Poppins', fontWeight: 600, fontSize: '14px', color: '#0c3c60', textTransform: 'capitalize' }}>{c.type}</div>
+                <div style={{ fontFamily: 'Poppins', fontWeight: 600, fontSize: '14px', color: '#0c3c60', textTransform: 'capitalize' }}>{c.label || c.type}</div>
                 {editingPrefix === c.type ? (
                   <div style={{ display: 'flex', gap: '6px', marginTop: '6px', alignItems: 'center' }}>
                     <input
@@ -306,12 +306,12 @@ export default function MembershipAdmin() {
                       data-testid={`prefix-input-${c.type}`}
                       autoFocus
                     />
-                    <span style={{ fontSize: '12px', color: '#6b7280', fontFamily: 'monospace' }}>/IDSEA/{['student','students_membership'].includes(c.type) ? `${new Date().getFullYear()}/000001` : '0001'}</span>
+                    <span style={{ fontSize: '12px', color: '#6b7280', fontFamily: 'monospace' }}>/IDSEA/{c.student_format ? `${new Date().getFullYear()}/000001` : '0001'}</span>
                     <button onClick={async () => {
                       if (!prefixValue) return;
                       setPrefixSaving(true);
                       try {
-                        await axios.put(`${API}/admin/membership-id-config/${c.type}`, { prefix: prefixValue }, { headers });
+                        await axios.put(`${API}/admin/membership-id-config/${encodeURIComponent(c.type)}`, { prefix: prefixValue }, { headers });
                         setToast(`Prefix updated to ${prefixValue}`);
                         setTimeout(() => setToast(''), 3000);
                         setEditingPrefix(null);
@@ -326,12 +326,13 @@ export default function MembershipAdmin() {
                 ) : (
                   <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px', fontFamily: 'monospace' }}>
                     Sample: <strong style={{ color: '#1e7a4d' }}>{c.sample_id}</strong>
+                    {c.conflict && <span style={{display:'block',color:'#b91c1c',fontFamily:'Inter, sans-serif'}}>Conflicting stored prefixes: {(c.conflicting_prefixes||[]).join(', ')}. Review before issuing new IDs.</span>}
                     {c.is_default && <span style={{ marginLeft: '8px', fontSize: '10px', color: '#94a3b8' }}>(default)</span>}
                   </div>
                 )}
               </div>
               {editingPrefix !== c.type && (
-                <button onClick={() => { setEditingPrefix(c.type); setPrefixValue(c.prefix); }}
+                <button disabled={c.conflict} onClick={() => { setEditingPrefix(c.type); setPrefixValue(c.prefix); }}
                   className="btn-secondary" style={{ fontSize: '12px', padding: '5px 12px', display: 'flex', alignItems: 'center', gap: '4px' }}
                   data-testid={`edit-prefix-${c.type}`}>
                   <Edit3 size={12} /> Change
