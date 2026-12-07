@@ -1380,21 +1380,67 @@ async def get_public_stats():
     }
 
 
+# Resolve legacy membership keys without rewriting stored members, plans or IDs.
+def membership_key_text(value):
+    return re.sub(r"[^a-z0-9]+"," ",str(value or "").strip().lower()).strip()
+
+def membership_key_family(value):
+    key=re.sub(r"\b(?:membership|memberships|member|members|plan|plans)\b"," ",membership_key_text(value))
+    key=" ".join(key.split())
+    aliases={
+        "academic":"academic","academics":"academic",
+        "entrepreneur":"entrepreneur","entrepreneurs":"entrepreneur",
+        "corporate":"corporate","corporates":"corporate",
+        "international":"international","international delegate":"international","international delegates":"international",
+        "student":"student","students":"student","ug student":"student","ug students":"student",
+        "undergraduate student":"student","undergraduate students":"student",
+        "under graduate student":"student","under graduate students":"student",
+        "farmer":"farmer","farmers":"farmer","small scale farmer":"farmer","small scale farmers":"farmer"}
+    return aliases.get(key,"")
+
+def resolve_membership_plan(value,plans):
+    exact=[p for p in plans if p.get("key")==value]
+    if len(exact)==1: return exact[0]
+    if exact: return None
+    normalized=membership_key_text(value)
+    if not normalized: return None
+    matches=[p for p in plans if normalized in (membership_key_text(p.get("key")),membership_key_text(p.get("label")))]
+    if len(matches)==1: return matches[0]
+    if matches: return None
+    family=membership_key_family(value)
+    matches=[p for p in plans if family and family in (membership_key_family(p.get("key")),membership_key_family(p.get("label")))]
+    return matches[0] if len(matches)==1 else None
+
+async def membership_catalogue_all():
+    plans=await db.membership_plans.find({},{"_id":0}).to_list(None)
+    return plans if plans else await public_get_membership_plans()
+
+async def membership_filter_value(value):
+    plans=await membership_catalogue_all()
+    target=resolve_membership_plan(value,plans)
+    if not target:
+        return value
+    keys=await db.members.distinct("membership_type")
+    return {"$in":list(dict.fromkeys([target["key"]]+[k for k in keys if isinstance(k,str) and (resolve_membership_plan(k,plans) or {}).get("key")==target["key"]]))}
+
+def membership_student_format(value,plan=None):
+    return membership_key_family(value)=="student" or membership_key_family((plan or {}).get("label"))=="student"
+
 @api_router.get("/public/member-stats")
-async def get_public_member_stats():
-    """Category-wise member registration counts"""
-    pipeline = [
-        {"$group": {"_id": "$membership_type", "count": {"$sum": 1}}}
-    ]
-    results = await db.members.aggregate(pipeline).to_list(None)
-    category_counts = {r["_id"]: r["count"] for r in results if isinstance(r["_id"],str) and r["_id"]}
-    plan_labels = {p["key"]:p.get("label") or p["key"] for p in await db.membership_plans.find({}, {"_id":0,"key":1,"label":1}).to_list(None) if p.get("key")}
-    total = await db.members.count_documents({})
-    return {
-        "total": total,
-        "categories": category_counts,
-        "category_labels": plan_labels
-    }
+async def get_public_member_stats(approved_only: bool = False):
+    query={"status":"approved"} if approved_only else {}
+    plans=await membership_catalogue_all()
+    active=[p for p in plans if p.get("enabled") is not False and p.get("key")]
+    results=await db.members.aggregate([{"$match":query},{"$group":{"_id":"$membership_type","count":{"$sum":1}}}]).to_list(None)
+    counts={p["key"]:0 for p in active}
+    unmatched=0
+    for r in results:
+        plan=resolve_membership_plan(r.get("_id"),plans)
+        key=(plan or {}).get("key")
+        if key in counts: counts[key]+=r["count"]
+        else: unmatched+=r["count"]
+    return {"total":sum(r["count"] for r in results),"categories":counts,
+            "category_labels":{p["key"]:p.get("label") or p["key"] for p in active},"unmatched":unmatched}
 
 
 @api_router.get("/public/members")
@@ -1410,10 +1456,7 @@ async def get_public_members(
     if specialization:
         query["specialization"] = {"$regex": specialization, "$options": "i"}
     if membership_type and membership_type != "all":
-        if membership_type in ("student", "students_membership"):
-            query["membership_type"] = {"$in": ["student", "students_membership"]}
-        else:
-            query["membership_type"] = membership_type
+        query["membership_type"] = await membership_filter_value(membership_type)
     if search:
         query["$or"] = [
             {"name": {"$regex": search, "$options": "i"}},
@@ -1421,6 +1464,13 @@ async def get_public_members(
             {"specialization": {"$regex": search, "$options": "i"}}
         ]
     members = await db.members.find(query, {"_id": 0, "phone": 0, "address": 0}).to_list(500)
+    plans=await membership_catalogue_all()
+    for member in members:
+        plan=resolve_membership_plan(member.get("membership_type"),plans)
+        if plan:
+            member["membership_plan_key"]=plan["key"]
+            member["membership_plan_label"]=plan.get("label") or plan["key"]
+            member["membership_plan_family"]=membership_key_family(plan["key"]) or membership_key_family(plan.get("label"))
     return members
 
 
@@ -2158,10 +2208,7 @@ async def admin_get_members(
     if status and status != "all":
         query["status"] = status
     if membership_type and membership_type != "all":
-        if membership_type in ("student", "students_membership"):
-            query["membership_type"] = {"$in": ["student", "students_membership"]}
-        else:
-            query["membership_type"] = membership_type
+        query["membership_type"] = await membership_filter_value(membership_type)
     if search:
         query["$or"] = [
             {"name": {"$regex": search, "$options": "i"}},
@@ -3019,6 +3066,9 @@ async def confirm_event_verification(event_id:str,data:dict):
         member=await db.members.find_one({"id":record["entity_id"],"status":"approved"},{"_id":0,"id":1,"name":1,"email":1,"phone":1,"membership_id":1,"membership_type":1,"organization":1,"qualification":1,"state":1})
         if not member:
             raise HTTPException(400,"Membership unavailable")
+        matched_plan=resolve_membership_plan(member.get("membership_type"),await membership_catalogue_all())
+        if matched_plan:
+            member["membership_type"]=matched_plan["key"]
         token=await issue_event_access(event_id,"member",member["id"])
         return {"member":member,"token":token}
     registration=await db.event_registrations.find_one({"id":record["entity_id"],"event_id":event_id},{"_id":0,"id":1,"name":1,"email":1,"phone":1,"registration_category":1,"registration_category_label":1,"delegate_id":1,"registration_fee":1,"total_amount":1,"currency":1,"payment_status":1})
@@ -3053,8 +3103,9 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
         if not member or str(member.get("email") or "").strip().lower()!=email or re.sub(r"\D","",str(member.get("phone") or ""))!=re.sub(r"\D","",str(data.get("phone") or "")):
             raise HTTPException(400,"Membership details do not match the approved record")
         await require_event_token(data.get("member_access_token"),event_id,"member",member["id"])
-        plan_key=member.get("membership_type")
         plans=await public_get_membership_plans()
+        matched_plan=resolve_membership_plan(member.get("membership_type"),await membership_catalogue_all())
+        plan_key=(matched_plan or {}).get("key")
         settings=(event.get("registration_master") or {}).get("member_plans",{})
         if not any(p.get("key")==plan_key for p in plans) or settings.get(plan_key,{}).get("enabled") is False:
             raise HTTPException(400,"Your membership plan is not available for this event")
@@ -6029,21 +6080,42 @@ DEFAULT_ID_PREFIXES = {
 }
 
 
+async def membership_prefix_resolution(membership_type,plans=None,configs=None):
+    if plans is None: plans=await membership_catalogue_all()
+    if configs is None: configs=await db.membership_id_config.find({},{"_id":0}).to_list(None)
+    plan=resolve_membership_plan(membership_type,plans)
+    key=(plan or {}).get("key",membership_type)
+    family=membership_key_family(key) or membership_key_family((plan or {}).get("label"))
+    matching=[]
+    for c in configs:
+        raw=c.get("type")
+        if not raw or not c.get("prefix"): continue
+        resolved=resolve_membership_plan(raw,plans)
+        if raw==key or (plan and resolved and resolved.get("key")==key):
+            matching.append(c)
+    # Legacy-only categories retain exact stored configuration; do not guess across ambiguous plans.
+    values=sorted({c["prefix"] for c in matching})
+    preferred=next((c for c in matching if c["type"]==key),None) or (matching[0] if matching else None)
+    fallback=DEFAULT_ID_PREFIXES.get(key,DEFAULT_ID_PREFIXES.get(family,"MEM"))
+    return {"type":key,"label":(plan or {}).get("label") or key,"prefix":preferred["prefix"] if preferred else fallback,
+            "is_default":not bool(preferred),"student_format":membership_student_format(key,plan),
+            "source_type":preferred["type"] if preferred else key,"conflict":len(values)>1,
+            "conflicting_prefixes":values if len(values)>1 else [],"matching_types":list(dict.fromkeys(c["type"] for c in matching))}
+
 async def get_membership_prefix(membership_type: str) -> str:
-    """Get the configured prefix for a membership type from DB, fallback to defaults"""
-    config = await db.membership_id_config.find_one({"type": membership_type}, {"_id": 0})
-    if config and config.get("prefix"):
-        return config["prefix"]
-    return DEFAULT_ID_PREFIXES.get(membership_type, "MEM")
+    resolved=await membership_prefix_resolution(membership_type)
+    if resolved["conflict"]:
+        raise HTTPException(409,"Conflicting membership prefixes; review Membership ID Prefix settings before issuing an ID")
+    return resolved["prefix"]
 
 
 async def generate_membership_id(membership_type: str) -> str:
     """Generate next membership ID using configured prefix — continuous serial across ALL members (not just approved)"""
     prefix = await get_membership_prefix(membership_type)
-    is_student = membership_type.lower() in ("student", "students_membership")
+    is_student = membership_student_format(membership_type,resolve_membership_plan(membership_type,await membership_catalogue_all()))
     # Search ALL members with this prefix (any status) to avoid gaps/collisions
     all_members = await db.members.find(
-        {"membership_id": {"$regex": f"^{prefix}/"}},
+        {"membership_id": {"$regex": f"^{re.escape(prefix)}/"}},
         {"_id": 0, "membership_id": 1}
     ).to_list(None)
     max_serial = 0
@@ -6132,55 +6204,41 @@ async def admin_search_members(q: str = "", admin=Depends(get_current_admin)):
 
 @api_router.get("/admin/membership-id-config")
 async def admin_get_membership_id_config(admin=Depends(get_current_admin)):
-    configs = await db.membership_id_config.find({}, {"_id": 0}).to_list(None)
-    existing_types = {c["type"] for c in configs}
-    for mtype, prefix in DEFAULT_ID_PREFIXES.items():
-        # Skip "student" if "students_membership" already exists
-        if mtype == "student" and "students_membership" in existing_types:
-            continue
-        if mtype not in existing_types:
-            configs.append({"type": mtype, "prefix": prefix, "is_default": True})
-        else:
-            for c in configs:
-                if c["type"] == mtype:
-                    c["is_default"] = False
-    plan_keys = await db.membership_plans.distinct("key")
-    configured = {c["type"] for c in configs}
-    for key in plan_keys:
-        if key and key not in configured:
-            configs.append({"type": key, "prefix": DEFAULT_ID_PREFIXES.get(key, "MEM"), "is_default": True})
-    # Add sample next ID — student types include year + 6 digits
-    for c in configs:
-        is_stud = c["type"] in ("student", "students_membership")
-        if is_stud:
-            c["sample_id"] = f"{c['prefix']}/IDSEA/{datetime.now().year}/000001"
-        else:
-            c["sample_id"] = f"{c['prefix']}/IDSEA/0001"
-    # Sort and deduplicate
-    seen = set()
-    deduped = []
-    for c in sorted(configs, key=lambda c: list(DEFAULT_ID_PREFIXES.keys()).index(c["type"]) if c["type"] in DEFAULT_ID_PREFIXES else 99):
-        if c["type"] not in seen:
-            seen.add(c["type"])
-            deduped.append(c)
-    return deduped
-
+    check_permission(admin,"members")
+    plans=await membership_catalogue_all()
+    configs=await db.membership_id_config.find({},{"_id":0}).to_list(None)
+    rows=[]
+    seen=set()
+    for plan in plans:
+        key=plan.get("key")
+        if not key or key in seen: continue
+        seen.add(key)
+        row=await membership_prefix_resolution(key,plans,configs)
+        prefix=row["prefix"]
+        row["sample_id"]=f"{prefix}/IDSEA/{datetime.now().year}/000001" if row["student_format"] else f"{prefix}/IDSEA/0001"
+        rows.append(row)
+    return rows
 
 @api_router.put("/admin/membership-id-config/{membership_type}")
 async def admin_update_membership_id_prefix(membership_type: str, data: dict, admin=Depends(get_current_admin)):
-    prefix = data.get("prefix", "").strip().upper()
-    if not prefix:
-        raise HTTPException(status_code=400, detail="Prefix cannot be empty")
-    if "/" in prefix or " " in prefix:
-        raise HTTPException(status_code=400, detail="Prefix cannot contain / or spaces")
-    await db.membership_id_config.update_one(
-        {"type": membership_type},
-        {"$set": {"type": membership_type, "prefix": prefix, "updated_at": now_iso(), "updated_by": admin["email"]}},
-        upsert=True
-    )
-    is_stud = membership_type in ("student", "students_membership")
-    sample = f"{prefix}/IDSEA/{datetime.now().year}/000001" if is_stud else f"{prefix}/IDSEA/0001"
-    return {"message": f"Prefix for '{membership_type}' updated to '{prefix}'", "sample_id": sample}
+    check_permission(admin,"members")
+    prefix=str(data.get("prefix") or "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{1,24}",prefix):
+        raise HTTPException(400,"Prefix must contain 1–24 letters or digits")
+    plans=await membership_catalogue_all()
+    plan=resolve_membership_plan(membership_type,plans)
+    if not plan: raise HTTPException(404,"Membership plan not found or ambiguous")
+    resolved=await membership_prefix_resolution(plan["key"],plans)
+    if resolved["conflict"]:
+        raise HTTPException(409,"Conflicting historical prefix settings must be reviewed before editing")
+    # Update the existing configuration(s), not a duplicate plan-key record.
+    types=resolved["matching_types"]
+    if types:
+        await db.membership_id_config.update_many({"type":{"$in":types}},{"$set":{"prefix":prefix,"updated_at":now_iso(),"updated_by":admin["email"]}})
+    else:
+        await db.membership_id_config.update_one({"type":resolved["source_type"]},{"$set":{"prefix":prefix,"updated_at":now_iso(),"updated_by":admin["email"]}},upsert=True)
+    sample=f"{prefix}/IDSEA/{datetime.now().year}/000001" if resolved["student_format"] else f"{prefix}/IDSEA/0001"
+    return {"message":"Membership prefix updated; existing membership IDs unchanged","sample_id":sample}
 
 
 # Public PDF upload for registration documents
