@@ -15,6 +15,35 @@ const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
 const FALLBACK_HERO = "https://images.unsplash.com/photo-1530836369250-ef72a3f5cda8?w=900&q=80";
 
+function membershipStatCards(plans, categories) {
+  const normalize = value => String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const family = value => {
+    const key = normalize(value).replace(/\b(?:membership|memberships|member|members|plan|plans)\b/g, ' ').replace(/\s+/g,' ').trim();
+    const aliases = {
+      academic:'academic', academics:'academic',
+      entrepreneur:'entrepreneur', entrepreneurs:'entrepreneur',
+      corporate:'corporate', corporates:'corporate',
+      international:'international', 'international delegate':'international', 'international delegates':'international',
+      student:'student', students:'student', 'ug student':'student', 'ug students':'student', 'undergraduate student':'student', 'undergraduate students':'student', 'under graduate students':'student', 'under graduate student':'student',
+      farmer:'farmer', farmers:'farmer', 'small scale farmer':'farmer', 'small scale farmers':'farmer'
+    };
+    return Object.prototype.hasOwnProperty.call(aliases,key) ? aliases[key] : '';
+  };
+  const cards = Array.from(new Map(plans.filter(p => p && typeof p.key==='string' && p.key.trim() && p.enabled!==false).map(p=>[p.key,{key:p.key,label:p.label||p.name||p.key,count:0}])).values());
+  let unmatched=0;
+  for (const [raw,value] of Object.entries(categories||{})) {
+    const count=Number(value);
+    if (!Number.isSafeInteger(count)||count<=0) continue;
+    const exact=cards.find(p=>p.key===raw);
+    const normalized=cards.filter(p=>[p.key,p.label].some(v=>normalize(v)===normalize(raw)));
+    const group=family(raw);
+    const aliases=group?cards.filter(p=>[p.key,p.label].some(v=>family(v)===group)):[];
+    const match=exact || (normalized.length===1?normalized[0]:null) || (normalized.length===0&&aliases.length===1?aliases[0]:null);
+    if(match)match.count+=count;else unmatched+=count;
+  }
+  return {cards,unmatched};
+}
+
 function AnimatedCounter({ target, duration = 2000 }) {
   const [count, setCount] = useState(0);
   const ref = useRef(null);
@@ -80,6 +109,7 @@ export default function HomePage() {
   const [planLoadState,setPlanLoadState]=useState('loading');
   const [pc, setPc] = useState(null);
   const [memberStats, setMemberStats] = useState(null);
+  const memberBreakdown = membershipStatCards(plans, memberStats?.categories);
 
   useEffect(() => {
     axios.get(`${API}/public/stats`).then(r => setStats(r.data)).catch(() => {});
@@ -389,12 +419,13 @@ export default function HomePage() {
               </div>
             </div>
 
-            {/* Category Cards */}
+            {/* Category Cards: only enabled catalogue plans, each legacy record bucket counted once. */}
+            {planLoadState==='loading'&&<p role="status" style={{color:'#64748b'}}>Loading membership categories…</p>}
+            {planLoadState==='error'&&<p role="status" style={{color:'#64748b'}}>Membership category breakdown temporarily unavailable.</p>}
             <div className="idsea-membership-cards idsea-membership-cards--stats" style={{ maxWidth: '1100px', margin: '0 auto' }}>
-              {[...new Set([...plans.map(p=>p.key), ...Object.keys(memberStats.categories||{})])].map((key,idx) => {
+              {memberBreakdown.cards.map(({key,label,count},idx) => {
                 const colors=['#2563eb','#059669','#7c3aed','#dc2626','#ec4899','#0f766e'];
-                const cat={key,label:plans.find(p=>p.key===key)?.label||memberStats.category_labels?.[key]||key.replace(/_/g,' '),icon:Users,color:colors[idx%colors.length],bg:PLAN_BGS[idx%PLAN_BGS.length],border:'#e2e8f0'};
-                const count=memberStats.categories?.[key]||0;
+                const cat={key,label,icon:Users,color:colors[idx%colors.length],bg:PLAN_BGS[idx%PLAN_BGS.length],border:'#e2e8f0'};
                 const Icon = cat.icon;
                 return (
                   <div key={cat.key} data-testid={`stat-${cat.key}`} className="idsea-membership-card" style={{
@@ -425,6 +456,7 @@ export default function HomePage() {
                 );
               })}
             </div>
+            {planLoadState==='loaded'&&memberBreakdown.unmatched>0&&<p style={{fontSize:'12px',color:'#64748b',marginTop:'16px'}}>Total includes {memberBreakdown.unmatched.toLocaleString()} registrations outside the current membership categories.</p>}
           </div>
         </section>
       )}
