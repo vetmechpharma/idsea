@@ -42,6 +42,8 @@ import CMSAdmin from './pages/admin/CMSAdmin';
 import RolesAdmin from './pages/admin/RolesAdmin';
 import SliderAdmin from './pages/admin/SliderAdmin';
 import EventRegistrations from './pages/admin/EventRegistrations';
+import DelegateProfile from './pages/admin/DelegateProfile';
+import EventOffers from './pages/admin/EventOffers';
 import PaymentSettings from './pages/admin/PaymentSettings';
 import WhatsappAdmin from './pages/admin/WhatsappAdmin';
 import WhatsappTemplatesAdmin from './pages/admin/WhatsappTemplatesAdmin';
@@ -59,7 +61,7 @@ import ScrollToTop from './components/ScrollToTop';
 const ProtectedRoute = ({ children }) => {
   const { admin } = useAuth();
   if (!admin) return <Navigate to="/admin/login" replace />;
-  if (admin.role === "conference_staff" && !/^\/admin\/events(?:\/[^/]+\/(?:dashboard|preview|registrations))?\/?$/.test(window.location.pathname)) return <Navigate to="/admin/events" replace />;
+  if (admin.role === "conference_staff" && !/^\/admin\/events(?:\/[^/]+\/(?:dashboard|preview|registrations|delegates\/[^/]+))?\/?$/.test(window.location.pathname)) return <Navigate to="/admin/events" replace />;
   return children;
 };
 
@@ -100,6 +102,8 @@ function App() {
             <Route path="events/:eventId/dashboard" element={<ConferenceDashboard />} />
             <Route path="events/:eventId/preview" element={<EventDetailPage preview />} />
             <Route path="events/:eventId/registrations" element={<EventRegistrations />} />
+            <Route path="events/:eventId/delegates/:regId" element={<DelegateProfile />} />
+            <Route path="events/:eventId/offers" element={<EventOffers />} />
             <Route path="events/:eventId/details" element={<EventDetailEditor />} />
             <Route path="news" element={<NewsAdmin />} />
             <Route path="gallery" element={<GalleryAdmin />} />

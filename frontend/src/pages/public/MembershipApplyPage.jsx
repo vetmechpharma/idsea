@@ -128,7 +128,7 @@ export default function MembershipApplyPage() {
 
   const [form, setForm] = useState({
     prefix: 'Mr.', name: '', email: '', phone: '', qualification: '', specialization: '',
-    organization: '', photo_url: '', identity_proof_url: '', college_id_url: '', membership_type: 'academic',
+    organization: '', farm_name: '', photo_url: '', identity_proof_url: '', college_id_url: '', membership_type: 'academic',
     payment_status: 'pending', country: 'India',
     permanent_address: { ...emptyAddr }, contact_address: { ...emptyAddr }, contact_same_as_permanent: false,
     year_of_study: '', graduation_year: '', enrollment_number: ''
@@ -149,6 +149,7 @@ export default function MembershipApplyPage() {
   const isInternational = form.membership_type === 'international';
   const isStudent = form.membership_type === 'student' || form.membership_type === 'students_membership';
   const currentPlan = plans.find(p => p.key === form.membership_type);
+  const isFarmer = (currentPlan?.form_profile || (form.membership_type==='farmer'?'farmer':'standard'))==='farmer';
   const usdFee = Number(currentPlan?.fee_usd || 0);
   const inrFee = Number(currentPlan?.fee_inr || 0);
   const selectedCurrency = isInternational ? paymentCurrency : 'INR';
@@ -215,8 +216,8 @@ export default function MembershipApplyPage() {
     if (!form.name) missing.push('Full Name');
     if (!form.email) missing.push('Email');
     if (!form.phone) missing.push('Phone');
-    if (!form.qualification) missing.push('Qualification');
-    if (!form.organization) missing.push('Organization');
+    if (!isFarmer && !form.qualification) missing.push('Qualification');
+    if (!isFarmer && !form.organization) missing.push('Organization');
     if (!form.photo_url) missing.push('Profile Photo');
     if (!form.permanent_address?.line1) missing.push('Address Line 1');
     if (!isInternational && !form.permanent_address?.line2) missing.push('Address Line 2');
@@ -260,7 +261,7 @@ export default function MembershipApplyPage() {
   const submitApplication = async () => {
     setLoading(true); setError('');
     try {
-      const payload = { ...form, email: form.email.trim(), payment_status: 'pending' };
+      const payload = { ...form, email: form.email.trim(), payment_status: 'pending', ...(isFarmer?{qualification:'',specialization:'',organization:'',farm_name:form.farm_name.trim()}:{farm_name:''}) };
       if (form.contact_same_as_permanent) payload.contact_address = { ...form.permanent_address };
       if (isInternational) {
         payload.state = form.permanent_address?.state || '';
@@ -381,14 +382,14 @@ export default function MembershipApplyPage() {
           {plansLoading ? (
             <div style={{ textAlign: 'center', padding: '30px', color: '#6b7280' }}><Loader2 size={24} className="animate-spin" style={{ margin: '0 auto 8px' }} /> Loading plans...</div>
           ) : (
-            <div style={{ marginBottom: '28px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px' }} data-testid="plans-grid">
+            <div className="idsea-membership-cards idsea-membership-cards--apply" style={{ marginBottom: '28px' }} data-testid="plans-grid">
               {plans.map(plan => {
                 const prefix = PREFIX_MAP[plan.key] || 'MEM';
                 const isIntl = plan.key === 'international';
                 const planFee = isIntl ? plan.fee_usd : plan.fee_inr;
                 const sym = isIntl ? '$' : '\u20B9';
                 return (
-                  <div key={plan.key} onClick={() => setForm(f => ({ ...f, membership_type: plan.key }))} data-testid={`membership-type-${plan.key}`} style={{
+                  <div key={plan.key} onClick={() => setForm(f => ({ ...f, membership_type: plan.key, ...((plan.form_profile || (plan.key==='farmer'?'farmer':'standard'))==='farmer'&&!['Mr.','Mrs.','Ms.'].includes(f.prefix)?{prefix:'Mr.'}:{}) }))} data-testid={`membership-type-${plan.key}`} className="idsea-membership-card" style={{
                     background: 'white', borderRadius: '12px', padding: '20px', cursor: 'pointer',
                     border: form.membership_type === plan.key ? `2px solid ${isIntl ? '#1e40af' : '#1e7a4d'}` : '2px solid #e5e7eb',
                     boxShadow: form.membership_type === plan.key ? `0 4px 12px ${isIntl ? 'rgba(30,64,175,0.15)' : 'rgba(30,122,77,0.15)'}` : '0 2px 6px rgba(0,0,0,0.05)',
@@ -397,14 +398,14 @@ export default function MembershipApplyPage() {
                     {isIntl && <div style={{ position: 'absolute', top: '10px', right: '10px' }}><Globe size={16} style={{ color: '#1e40af' }} /></div>}
                     <div style={{ fontFamily: 'Poppins, sans-serif', fontWeight: 700, fontSize: '14px', color: '#111827', marginBottom: '4px' }}>{plan.label}</div>
                     <div style={{ fontSize: '22px', fontWeight: 800, color: isIntl ? '#1e40af' : '#1e7a4d', fontFamily: 'Poppins, sans-serif', marginBottom: '4px' }}>{sym}{planFee.toLocaleString()}</div>
-                    <div style={{ fontSize: '12px', color: '#9ca3af', fontFamily: 'Inter, sans-serif', marginBottom: '6px' }}>{plan.description}</div>
+                    <div style={{ fontSize: '12px', color: '#64748b', fontFamily: 'Inter, sans-serif', marginBottom: '12px' }}>{plan.description}</div>
                     {/* Validity Badge */}
-                    <div style={{
+                    <div className="idsea-membership-validity" style={{
                       textAlign: 'center', padding: '4px 8px', borderRadius: '6px',
                       background: (plan.validity_months || 0) > 0 ? '#fffbeb' : '#f0fdf4',
                       border: (plan.validity_months || 0) > 0 ? '1px solid #fde68a' : '1px solid #bbf7d0',
                     }}>
-                      <span style={{ fontSize: '10px', fontWeight: 700, fontFamily: 'Poppins, sans-serif', color: (plan.validity_months || 0) > 0 ? '#92400e' : '#065f46' }}>
+                      <span style={{ fontSize: '11px', fontWeight: 700, fontFamily: 'Poppins, sans-serif', color: (plan.validity_months || 0) > 0 ? '#92400e' : '#065f46' }}>
                         {(plan.validity_months || 0) > 0 ? ((plan.validity_months >= 12 ? `${Math.round(plan.validity_months / 12)} Year${plan.validity_months >= 24 ? 's' : ''}` : `${plan.validity_months} Month${plan.validity_months > 1 ? 's' : ''}`) + ' Membership') : 'Lifetime Membership'}
                       </span>
                     </div>
@@ -435,7 +436,7 @@ export default function MembershipApplyPage() {
                 <div className="form-group" style={{ margin: 0 }}>
                   <label className="form-label">Prefix *</label>
                   <select name="prefix" value={form.prefix} onChange={handleChange} className="form-select" data-testid="prefix-select" required>
-                    {(isStudent ? STUDENT_PREFIXES : ALL_PREFIXES).map(p => <option key={p} value={p}>{p}</option>)}
+                    {(isStudent || isFarmer ? STUDENT_PREFIXES : ALL_PREFIXES).map(p => <option key={p} value={p}>{p}</option>)}
                   </select>
                 </div>
                 <div className="form-group" style={{ margin: 0 }}>
@@ -459,7 +460,7 @@ export default function MembershipApplyPage() {
                     }}
                     defaultCountry={isInternational ? 'US' : 'IN'} testId="apply-phone" />
                 </div>
-                <div className="form-group" style={{ margin: 0 }}>
+                {isFarmer ? <div className="form-group" style={{margin:0,gridColumn:'1 / -1'}}><label className="form-label">Farm Name (optional)</label><input name="farm_name" value={form.farm_name} onChange={handleChange} className="form-input" maxLength={200} placeholder="Farm name, if available" data-testid="apply-farm-name"/></div> : <><div className="form-group" style={{ margin: 0 }}>
                   <label className="form-label">Qualification *</label>
                   <input name="qualification" value={form.qualification} onChange={handleChange} className="form-input" placeholder="Ph.D., M.V.Sc., B.Tech..." required data-testid="apply-qualification" />
                 </div>
@@ -470,7 +471,7 @@ export default function MembershipApplyPage() {
                 <div className="form-group" style={{ margin: 0, gridColumn: '1 / -1' }}>
                   <label className="form-label">Organization / Institution *</label>
                   <input name="organization" value={form.organization} onChange={handleChange} className="form-input" placeholder="University / Company name" required data-testid="apply-organization" />
-                </div>
+                </div></>}
               </div>
 
               {/* Photo Upload */}

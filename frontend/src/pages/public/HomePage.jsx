@@ -8,12 +8,41 @@ import PublicNavbar from '../../components/public/PublicNavbar';
 import PublicFooter from '../../components/public/PublicFooter';
 import SponsorCarousel from '../../components/SponsorCarousel';
 import HomepagePopup from '../../components/HomepagePopup';
-import { Calendar, Users, BookOpen, ArrowRight, Award, FlaskConical, ChevronLeft, ChevronRight, GraduationCap, Briefcase, Building2, Globe } from 'lucide-react';
+import { Calendar, Users, BookOpen, ArrowRight, Award, FlaskConical, ChevronLeft, ChevronRight } from 'lucide-react';
 import SEOHead from '../../components/SEOHead';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
 const FALLBACK_HERO = "https://images.unsplash.com/photo-1530836369250-ef72a3f5cda8?w=900&q=80";
+
+function membershipStatCards(plans, categories) {
+  const normalize = value => String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const family = value => {
+    const key = normalize(value).replace(/\b(?:membership|memberships|member|members|plan|plans)\b/g, ' ').replace(/\s+/g,' ').trim();
+    const aliases = {
+      academic:'academic', academics:'academic',
+      entrepreneur:'entrepreneur', entrepreneurs:'entrepreneur',
+      corporate:'corporate', corporates:'corporate',
+      international:'international', 'international delegate':'international', 'international delegates':'international',
+      student:'student', students:'student', 'ug student':'student', 'ug students':'student', 'undergraduate student':'student', 'undergraduate students':'student', 'under graduate students':'student', 'under graduate student':'student',
+      farmer:'farmer', farmers:'farmer', 'small scale farmer':'farmer', 'small scale farmers':'farmer'
+    };
+    return Object.prototype.hasOwnProperty.call(aliases,key) ? aliases[key] : '';
+  };
+  const cards = Array.from(new Map(plans.filter(p => p && typeof p.key==='string' && p.key.trim() && p.enabled!==false).map(p=>[p.key,{key:p.key,label:p.label||p.name||p.key,count:0}])).values());
+  let unmatched=0;
+  for (const [raw,value] of Object.entries(categories||{})) {
+    const count=Number(value);
+    if (!Number.isSafeInteger(count)||count<=0) continue;
+    const exact=cards.find(p=>p.key===raw);
+    const normalized=cards.filter(p=>[p.key,p.label].some(v=>normalize(v)===normalize(raw)));
+    const group=family(raw);
+    const aliases=group?cards.filter(p=>[p.key,p.label].some(v=>family(v)===group)):[];
+    const match=exact || (normalized.length===1?normalized[0]:null) || (normalized.length===0&&aliases.length===1?aliases[0]:null);
+    if(match)match.count+=count;else unmatched+=count;
+  }
+  return {cards,unmatched};
+}
 
 function AnimatedCounter({ target, duration = 2000 }) {
   const [count, setCount] = useState(0);
@@ -77,8 +106,11 @@ export default function HomePage() {
   const [executive, setExecutive] = useState([]);
   const [sliders, setSliders] = useState(null);
   const [plans, setPlans] = useState([]);
+  const [planLoadState,setPlanLoadState]=useState('loading');
   const [pc, setPc] = useState(null);
   const [memberStats, setMemberStats] = useState(null);
+  const memberBreakdown = membershipStatCards(plans, memberStats?.categories);
+  const unmatchedMembers = memberBreakdown.unmatched + Number(memberStats?.unmatched || 0);
 
   useEffect(() => {
     axios.get(`${API}/public/stats`).then(r => setStats(r.data)).catch(() => {});
@@ -88,7 +120,7 @@ export default function HomePage() {
     axios.get(`${API}/public/executive`).then(r => setExecutive(r.data.slice(0, 3))).catch(() => {});
     axios.get(`${API}/public/sliders`).then(r => setSliders(r.data)).catch(() => {});
     axios.get(`${API}/public/page-content/home`).then(r => setPc(r.data)).catch(() => {});
-    axios.get(`${API}/public/membership-plans`).then(r => setPlans(r.data)).catch(() => {});
+    axios.get(`${API}/public/membership-plans`).then(r => {setPlans(Array.isArray(r.data)?r.data:[]);setPlanLoadState('loaded');}).catch(() => setPlanLoadState('error'));
   }, []);
 
   const sliderSettings = {
@@ -237,12 +269,9 @@ export default function HomePage() {
             <h2 className="section-title">{pc?.membership_title || 'Membership Types'}</h2>
             <p className="section-subtitle">{pc?.membership_subtitle || "Join IDSEA and be part of India's premier dairy science community"}</p>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '20px' }}>
-            {(plans.length > 0 ? plans : [
-              { label: 'Academic Member', key: 'academic', fee_inr: 3100, fee_usd: 50, description: 'For scientists, researchers, academicians, and educators', features: ['Regular newsletters', 'Event discounts', 'Journal access', 'Technical sessions'] },
-              { label: 'Entrepreneur Member', key: 'entrepreneur', fee_inr: 5100, fee_usd: 75, description: 'For dairy entrepreneurs, startups, MSMEs, and FPOs', features: ['All Academic benefits', 'Business networking', 'Industry interactions', 'Capacity building'] },
-              { label: 'Corporate Member', key: 'corporate', fee_inr: 25100, fee_usd: 200, description: 'For dairy corporates, cooperatives, and institutional bodies', features: ['All Entrepreneur benefits', 'Priority participation', 'Advisory committee seat', 'Sponsor events'] },
-            ]).map((plan, idx) => {
+          <div className="idsea-membership-cards idsea-membership-cards--home">
+            {plans.length===0 && <p className="idsea-membership-empty" style={{color:'#64748b',textAlign:'center'}}>{planLoadState==='loading'?'Loading membership plans…':planLoadState==='error'?'Membership plans are temporarily unavailable. Please try again.':'No membership plans are currently available.'}</p>}
+            {plans.map((plan, idx) => {
               const color = PLAN_COLORS[idx % PLAN_COLORS.length];
               const bg = PLAN_BGS[idx % PLAN_BGS.length];
               const feeStr = plan.key === 'international' ? `$${plan.fee_usd}` : `\u20B9${(plan.fee_inr || 0).toLocaleString()}`;
@@ -251,8 +280,8 @@ export default function HomePage() {
               const validityLabel = vm > 0 ? (vm >= 12 ? `${Math.round(vm / 12)} Year${vm >= 24 ? 's' : ''} Membership` : `${vm} Month${vm > 1 ? 's' : ''} Membership`) : 'Lifetime Membership';
               const isLifetime = vm === 0;
               return (
-                <div key={plan.key || plan.label} style={{
-                  background: 'white', borderRadius: '16px', padding: '28px',
+                <div key={plan.key || plan.label} className="idsea-membership-card" style={{
+                  background: 'white', borderRadius: '16px', padding: '18px',
                   boxShadow: '0 4px 12px rgba(0,0,0,0.06)',
                   border: '1px solid #e5e7eb',
                   position: 'relative', transition: 'transform 0.2s ease, box-shadow 0.2s ease'
@@ -264,7 +293,7 @@ export default function HomePage() {
                     <FlaskConical size={22} style={{ color }} />
                   </div>
                   <h3 style={{ fontFamily: 'Poppins, sans-serif', fontSize: '17px', fontWeight: 700, color: '#111827', marginBottom: '8px' }}>{plan.label || plan.name}</h3>
-                  <div style={{ fontSize: '2rem', fontWeight: 800, color, fontFamily: 'Poppins, sans-serif', marginBottom: '8px' }}>{feeStr}</div>
+                  <div style={{ fontSize: 'clamp(22px, 2vw, 30px)', fontWeight: 800, color, fontFamily: 'Poppins, sans-serif', marginBottom: '8px' }}>{feeStr}</div>
                   <p style={{ fontSize: '13px', color: '#6b7280', lineHeight: 1.6, marginBottom: '20px', fontFamily: 'Inter, sans-serif' }}>{plan.description}</p>
                   {features.length > 0 && (
                     <ul style={{ listStyle: 'none', padding: 0, margin: '0 0 16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -276,8 +305,8 @@ export default function HomePage() {
                     </ul>
                   )}
                   {/* Validity Badge */}
-                  <div style={{
-                    textAlign: 'center', padding: '8px 14px', borderRadius: '8px', marginBottom: '14px',
+                  <div className="idsea-membership-validity" style={{
+                    textAlign: 'center', padding: '8px 6px', borderRadius: '8px', marginBottom: '14px',
                     background: isLifetime ? '#f0fdf4' : '#fffbeb',
                     border: isLifetime ? '1px solid #bbf7d0' : '1px solid #fde68a',
                   }}>
@@ -391,20 +420,17 @@ export default function HomePage() {
               </div>
             </div>
 
-            {/* Category Cards */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '16px', maxWidth: '1000px', margin: '0 auto' }}>
-              {[
-                { key: 'academic', label: 'Academic', icon: GraduationCap, color: '#2563eb', bg: '#eff6ff', border: '#bfdbfe' },
-                { key: 'entrepreneur', label: 'Entrepreneur', icon: Briefcase, color: '#059669', bg: '#ecfdf5', border: '#a7f3d0' },
-                { key: 'corporate', label: 'Corporate', icon: Building2, color: '#7c3aed', bg: '#f5f3ff', border: '#c4b5fd' },
-                { key: 'international', label: 'International', icon: Globe, color: '#dc2626', bg: '#fef2f2', border: '#fecaca' },
-                { key: 'students_membership', altKey: 'student', label: 'Student', icon: GraduationCap, color: '#ec4899', bg: '#fdf2f8', border: '#f9a8d4' },
-              ].map(cat => {
-                const count = (memberStats.categories[cat.key] || 0) + (cat.altKey ? (memberStats.categories[cat.altKey] || 0) : 0);
+            {/* Category Cards: only enabled catalogue plans, each legacy record bucket counted once. */}
+            {planLoadState==='loading'&&<p role="status" style={{color:'#64748b'}}>Loading membership categories…</p>}
+            {planLoadState==='error'&&<p role="status" style={{color:'#64748b'}}>Membership category breakdown temporarily unavailable.</p>}
+            <div className="idsea-membership-cards idsea-membership-cards--stats" style={{ maxWidth: '1100px', margin: '0 auto' }}>
+              {memberBreakdown.cards.map(({key,label,count},idx) => {
+                const colors=['#2563eb','#059669','#7c3aed','#dc2626','#ec4899','#0f766e'];
+                const cat={key,label,icon:Users,color:colors[idx%colors.length],bg:PLAN_BGS[idx%PLAN_BGS.length],border:'#e2e8f0'};
                 const Icon = cat.icon;
                 return (
-                  <div key={cat.key} data-testid={`stat-${cat.key}`} style={{
-                    background: 'white', borderRadius: '16px', padding: '28px 20px',
+                  <div key={cat.key} data-testid={`stat-${cat.key}`} className="idsea-membership-card" style={{
+                    background: 'white', borderRadius: '16px', padding: '24px 12px',
                     boxShadow: '0 4px 16px rgba(0,0,0,0.06)', border: `1px solid ${cat.border}`,
                     transition: 'transform 0.3s ease, box-shadow 0.3s ease',
                     cursor: 'default',
@@ -422,13 +448,16 @@ export default function HomePage() {
                       {cat.label}
                     </div>
                     {/* Mini progress bar */}
-                    <div style={{ marginTop: '14px', height: '4px', borderRadius: '2px', background: cat.bg, overflow: 'hidden' }}>
-                      <div style={{ height: '100%', borderRadius: '2px', background: cat.color, width: `${memberStats.total > 0 ? Math.max((count / memberStats.total) * 100, 5) : 0}%`, transition: 'width 2s ease' }} />
+                    <div className="idsea-membership-progress" style={{ paddingTop: '14px' }}>
+                    <div style={{ height: '4px', borderRadius: '2px', background: cat.bg, overflow: 'hidden' }}>
+                      <div style={{ height: '100%', borderRadius: '2px', background: cat.color, width: `${memberStats.total > 0 ? Math.min(100, Math.max(0, (count / memberStats.total) * 100)) : 0}%`, transition: 'width 2s ease' }} />
+                    </div>
                     </div>
                   </div>
                 );
               })}
             </div>
+            {planLoadState==='loaded'&&unmatchedMembers>0&&<p style={{fontSize:'12px',color:'#64748b',marginTop:'16px'}}>Total includes {unmatchedMembers.toLocaleString()} registrations outside the current membership categories.</p>}
           </div>
         </section>
       )}

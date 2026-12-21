@@ -18,6 +18,7 @@ const ACCOM_MAP = {
   free: { label: 'Free', color: '#1e7a4d' }, hotel: { label: 'Premium Hotel', color: '#7c3aed' },
 };
 const PAY_MAP = {
+  complimentary: {label:'Complimentary',color:'#7c3aed',bg:'#ede9fe'},
   paid: { label: 'Paid', color: '#1e7a4d', bg: '#d1fae5' }, pending: { label: 'Pending', color: '#d97706', bg: '#fef3c7' },
   verification_pending: { label: 'Verifying', color: '#2563eb', bg: '#dbeafe' }, rejected: { label: 'Rejected', color: '#dc2626', bg: '#fee2e2' },
   refunded: { label: 'Refunded', color: '#6b7280', bg: '#f1f5f9' },
@@ -33,6 +34,11 @@ export default function EventRegistrations() {
   const [search, setSearch] = useState('');
   const [filterPayment, setFilterPayment] = useState('');
   const [filterCategory, setFilterCategory] = useState('');
+  const [filterMemberPlan,setFilterMemberPlan]=useState('');
+  const [memberPlans,setMemberPlans]=useState([]);
+  useEffect(()=>{let active=true;axios.get(API+'/public/membership-plans').then(r=>{if(active)setMemberPlans(r.data||[])}).catch(()=>{});return()=>{active=false};},[]);
+  const planLabel=key=>memberPlans.find(p=>p.key===key)?.label||key;
+  const planKeys=[...new Set([...memberPlans.map(p=>p.key),...regs.map(r=>r.member_plan_key||r.member_category).filter(Boolean)])];
   const [filterAccom, setFilterAccom] = useState('');
   const [filterRoom, setFilterRoom] = useState('');
   const [showFilters, setShowFilters] = useState(false);
@@ -82,15 +88,16 @@ export default function EventRegistrations() {
     let list = [...regs];
     if (search) {
       const q = search.toLowerCase();
-      list = list.filter(r => r.name?.toLowerCase().includes(q) || r.email?.toLowerCase().includes(q) || r.phone?.includes(q) || r.member_id?.toLowerCase().includes(q));
+      list = list.filter(r => r.name?.toLowerCase().includes(q) || r.email?.toLowerCase().includes(q) || r.phone?.includes(q) || r.member_id?.toLowerCase().includes(q) || r.delegate_id?.toLowerCase().includes(q));
     }
     if (filterPayment) list = list.filter(r => r.payment_status === filterPayment);
     if (filterCategory) list = list.filter(r => r.registration_category === filterCategory);
+    if (filterMemberPlan) list = list.filter(r => (r.member_plan_key||r.member_category) === filterMemberPlan);
     if (filterAccom) list = list.filter(r => r.accommodation_choice === filterAccom);
     if (filterRoom === 'assigned') list = list.filter(r => r.assigned_room_no);
     if (filterRoom === 'unassigned') list = list.filter(r => !r.assigned_room_no && r.accommodation_choice && r.accommodation_choice !== 'self' && r.accommodation_choice !== 'none');
     return list;
-  }, [regs, search, filterPayment, filterCategory, filterAccom, filterRoom]);
+  }, [regs, search, filterPayment, filterCategory, filterMemberPlan, filterAccom, filterRoom]);
 
   const stats = useMemo(() => {
     const byCat = {};
@@ -99,15 +106,16 @@ export default function EventRegistrations() {
       total: regs.length,
       paid: regs.filter(r => r.payment_status === 'paid').length,
       pending: regs.filter(r => r.payment_status === 'pending' || r.payment_status === 'verification_pending').length,
-      totalRevenue: regs.filter(r => r.payment_status === 'paid').reduce((s, r) => s + (r.total_amount || 0), 0),
+      totalRevenue: regs.filter(r => r.payment_status === 'paid' && (r.currency||(r.registration_category==='international'?'USD':'INR'))==='INR').reduce((s, r) => s + (r.total_amount || 0), 0),
+      usdRevenue: regs.filter(r => r.payment_status === 'paid' && (r.currency||(r.registration_category==='international'?'USD':'INR'))==='USD').reduce((s, r) => s + (r.total_amount || 0), 0),
       needAccom: regs.filter(r => r.accommodation_choice && !['self', 'none'].includes(r.accommodation_choice)).length,
       assigned: regs.filter(r => r.assigned_room_no).length,
       byCat,
     };
   }, [regs]);
 
-  const hasFilters = search || filterPayment || filterCategory || filterAccom || filterRoom;
-  const clearFilters = () => { setSearch(''); setFilterPayment(''); setFilterCategory(''); setFilterAccom(''); setFilterRoom(''); };
+  const hasFilters = search || filterPayment || filterCategory || filterMemberPlan || filterAccom || filterRoom;
+  const clearFilters = () => { setSearch(''); setFilterPayment(''); setFilterCategory(''); setFilterMemberPlan(''); setFilterAccom(''); setFilterRoom(''); };
 
   const updatePayment = async (id, status) => {
     try { await axios.put(`${API}/admin/event-registrations/${id}/payment`, { payment_status: status }, { headers }); showToast('Payment updated'); load(); } catch { showToast('Update failed'); }
@@ -194,10 +202,12 @@ export default function EventRegistrations() {
 
   if (loading) return <div className="loading-spinner" style={{ padding: '60px' }}>Loading registrations...</div>;
 
+  const categoryKeys=[...new Set([...Object.keys(CAT_MAP),...Object.keys(event?.registration_master?.categories||{}),...regs.map(r=>r.registration_category).filter(Boolean)])];
+  const categoryLabel=key=>event?.registration_master?.categories?.[key]?.label||CAT_MAP[key]?.label||regs.find(r=>r.registration_category===key)?.registration_category_label||key;
   const CatBadge = ({ cat }) => {
     const c = CAT_MAP[cat] || CAT_MAP.non_member;
     const Icon = c.icon;
-    return <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '3px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: 700, background: c.bg, color: c.color, whiteSpace: 'nowrap' }}><Icon size={11} />{c.label}</span>;
+    return <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '3px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: 700, background: c.bg, color: c.color, whiteSpace: 'nowrap' }}><Icon size={11} />{categoryLabel(cat)}</span>;
   };
   const PayBadge = ({ status }) => {
     const p = PAY_MAP[status] || PAY_MAP.pending;
@@ -232,8 +242,10 @@ export default function EventRegistrations() {
         {[
           { label: 'Total', value: stats.total, color: '#0c3c60', bg: '#f0f9ff' },
           { label: 'Paid', value: stats.paid, color: '#1e7a4d', bg: '#f0fdf4' },
+          { label: 'Complimentary', value: regs.filter(r=>r.payment_status==='complimentary').length, color:'#7c3aed',bg:'#faf5ff' },
           { label: 'Pending', value: stats.pending, color: '#d97706', bg: '#fffbeb' },
-          { label: 'Revenue', value: `₹${stats.totalRevenue.toLocaleString('en-IN')}`, color: '#0c3c60', bg: '#f0f9ff' },
+          { label: 'Revenue INR', value: `₹${stats.totalRevenue.toLocaleString('en-IN')}`, color: '#0c3c60', bg: '#f0f9ff' },
+          { label: 'Revenue USD', value: `${stats.usdRevenue.toLocaleString('en-US')}`, color: '#0c3c60', bg: '#f0f9ff' },
           { label: 'Members', value: stats.byCat.member || 0, color: '#1e7a4d', bg: '#f0fdf4' },
           { label: 'Non-Members', value: stats.byCat.non_member || 0, color: '#d97706', bg: '#fffbeb' },
           { label: 'Students', value: stats.byCat.student || 0, color: '#7c3aed', bg: '#faf5ff' },
@@ -256,7 +268,7 @@ export default function EventRegistrations() {
             <input value={search} onChange={e => setSearch(e.target.value)} className="form-input" placeholder="Search name, email, phone, member ID..." data-testid="search-input" style={{ paddingLeft: '32px', height: '38px', fontSize: '13px' }} />
           </div>
           <button onClick={() => setShowFilters(v => !v)} className="btn-secondary" style={{ height: '38px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '4px' }} data-testid="toggle-filters">
-            <Filter size={13} /> Filters {hasFilters ? `(${[filterPayment, filterCategory, filterAccom, filterRoom].filter(Boolean).length})` : ''}
+            <Filter size={13} /> Filters {hasFilters ? `(${[filterPayment, filterCategory, filterMemberPlan, filterAccom, filterRoom].filter(Boolean).length})` : ''}
           </button>
           {hasFilters && <button onClick={clearFilters} style={{ background: '#fee2e2', color: '#991b1b', border: 'none', padding: '8px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: 600, height: '38px' }}><X size={12} /> Clear All</button>}
           <span style={{ fontSize: '13px', color: '#6b7280', marginLeft: 'auto' }}>{filtered.length} of {regs.length} registrations</span>
@@ -265,14 +277,12 @@ export default function EventRegistrations() {
           <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '12px', paddingTop: '12px', borderTop: '1px solid #f1f5f9' }}>
             <select value={filterCategory} onChange={e => setFilterCategory(e.target.value)} className="form-select" style={{ height: '36px', fontSize: '12px', minWidth: '140px' }} data-testid="filter-category">
               <option value="">All Categories</option>
-              <option value="member">IDSEA Member</option>
-              <option value="non_member">Non-Member</option>
-              <option value="student">Student/JRF/SRF/RA/Retired</option>
-              <option value="international">International</option>
+              {categoryKeys.map(key=><option key={key} value={key}>{categoryLabel(key)}</option>)}
             </select>
+            <select value={filterMemberPlan} onChange={e=>setFilterMemberPlan(e.target.value)} className="form-select" aria-label="Membership plan"><option value="">All Membership Plans</option>{planKeys.map(key=><option key={key} value={key}>{planLabel(key)}</option>)}</select>
             <select value={filterPayment} onChange={e => setFilterPayment(e.target.value)} className="form-select" style={{ height: '36px', fontSize: '12px', minWidth: '120px' }} data-testid="filter-payment">
               <option value="">All Payments</option>
-              <option value="paid">Paid</option><option value="pending">Pending</option><option value="verification_pending">Verifying</option>
+              <option value="paid">Paid</option><option value="pending">Pending</option><option value="verification_pending">Verifying</option><option value="complimentary">Complimentary</option>
             </select>
             <select value={filterAccom} onChange={e => setFilterAccom(e.target.value)} className="form-select" style={{ height: '36px', fontSize: '12px', minWidth: '140px' }} data-testid="filter-accom">
               <option value="">All Accommodation</option>
@@ -290,7 +300,7 @@ export default function EventRegistrations() {
       <div className="conference-table-scroll" role="region" aria-label="Event registrations, horizontally scrollable" tabIndex={0} style={{ overflowX: 'auto', background: 'white', borderRadius: '12px', border: '1px solid #e5e7eb' }}>
         <table className="admin-table" data-testid="registrations-table" style={{ minWidth: '900px' }}>
           <thead><tr>
-            <th style={{ width: '40px' }}>#</th><th>Participant</th><th>Category</th><th>Accommodation</th><th>Room</th><th style={{ textAlign: 'right' }}>Amount (₹)</th><th>Payment</th><th>Actions</th>
+            <th style={{ width: '40px' }}>#</th><th>Participant</th><th>Category</th><th>Accommodation</th><th>Room</th><th style={{ textAlign: 'right' }}>Amount</th><th>Payment</th><th>Actions</th>
           </tr></thead>
           <tbody>
             {filtered.length === 0 ? (
@@ -299,13 +309,14 @@ export default function EventRegistrations() {
               <tr key={reg.id} data-testid={`reg-row-${i}`} style={{ transition: 'background 0.15s' }} onMouseEnter={e => e.currentTarget.style.background = '#fafbfc'} onMouseLeave={e => e.currentTarget.style.background = ''}>
                 <td style={{ color: '#9ca3af', fontSize: '12px' }}>{i + 1}</td>
                 <td>
+                  <Link to={`/admin/events/${eventId}/delegates/${reg.id}`} style={{display:'block',fontWeight:700,color:'#0c3c60'}}>{reg.delegate_id||'Open Delegate 360°'}</Link>
                   <button onClick={() => setShowDetail(reg)} style={{ background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left', padding: 0 }}>
                     <div style={{ fontWeight: 600, color: '#0c3c60', fontSize: '13px' }}>{reg.name}</div>
                     <div style={{ fontSize: '11px', color: '#9ca3af' }}>{reg.phone} | {reg.email}</div>
                     {reg.member_id && <div style={{ fontSize: '10px', color: '#6b7280', fontFamily: 'monospace' }}>ID: {reg.member_id}</div>}
                   </button>
                 </td>
-                <td><CatBadge cat={reg.registration_category} /></td>
+                <td><CatBadge cat={reg.registration_category} />{reg.member_category&&<div style={{fontSize:12,marginTop:4}}>{reg.member_plan_label||planLabel(reg.member_category)}</div>}</td>
                 <td>
                   <span style={{ fontSize: '12px', color: ACCOM_MAP[reg.accommodation_choice]?.color || '#6b7280', fontWeight: 600 }}>
                     {ACCOM_MAP[reg.accommodation_choice]?.label || reg.accommodation_choice || '—'}
@@ -323,13 +334,13 @@ export default function EventRegistrations() {
                     <span style={{ fontSize: '11px', color: '#d97706', fontWeight: 600 }}>Unassigned</span>
                   ) : <span style={{ color: '#d1d5db', fontSize: '11px' }}>—</span>}
                 </td>
-                <td style={{ fontWeight: 700, fontFamily: 'Poppins', fontSize: '13px', textAlign: 'right', color: '#0c3c60' }}>₹{(reg.total_amount || 0).toLocaleString('en-IN')}</td>
+                <td style={{ fontWeight: 700, fontFamily: 'Poppins', fontSize: '13px', textAlign: 'right', color: '#0c3c60' }}>{(reg.currency||(reg.registration_category==='international'?'USD':'INR'))==='USD'?'$':'₹'}{(reg.total_amount || 0).toLocaleString('en-IN')}</td>
                 <td><PayBadge status={reg.payment_status} /></td>
                 <td>
                   <div style={{ display: 'flex', gap: '3px', flexWrap: 'wrap' }}>
-                    <button onClick={() => setShowDetail(reg)} title="View" data-testid={`view-btn-${i}`} style={{ background: '#f0f9ff', color: '#0c3c60', border: 'none', padding: '5px', borderRadius: '6px', cursor: 'pointer' }}><Eye size={13} /></button>
+                    <Link to={`/admin/events/${eventId}/delegates/${reg.id}`} className="btn-secondary" style={{padding:"4px 8px",fontSize:11}}>360°</Link><button onClick={() => setShowDetail(reg)} title="View" data-testid={`view-btn-${i}`} style={{ background: '#f0f9ff', color: '#0c3c60', border: 'none', padding: '5px', borderRadius: '6px', cursor: 'pointer' }}><Eye size={13} /></button>
                     <button onClick={() => openEditModal(reg)} title="Edit" data-testid={`edit-btn-${i}`} style={{ background: '#fef3c7', color: '#92400e', border: 'none', padding: '5px', borderRadius: '6px', cursor: 'pointer' }}><Edit2 size={13} /></button>
-                    {reg.payment_status !== 'paid' && <button onClick={() => updatePayment(reg.id, 'paid')} title="Mark Paid" style={{ background: '#d1fae5', color: '#065f46', border: 'none', padding: '5px', borderRadius: '6px', cursor: 'pointer' }}><CreditCard size={13} /></button>}
+                    {!['paid','complimentary'].includes(reg.payment_status) && <button onClick={() => updatePayment(reg.id, 'paid')} title="Mark Paid" style={{ background: '#d1fae5', color: '#065f46', border: 'none', padding: '5px', borderRadius: '6px', cursor: 'pointer' }}><CreditCard size={13} /></button>}
                     {!['self', 'none'].includes(reg.accommodation_choice) && <button onClick={() => openAccomEdit(reg)} title="Assign Room" data-testid={`assign-room-${i}`} style={{ background: '#dbeafe', color: '#1e40af', border: 'none', padding: '5px', borderRadius: '6px', cursor: 'pointer' }}><Hotel size={13} /></button>}
                     {reg.assigned_room_no && <>
                       <button onClick={() => sendNotification(reg.id, 'email')} title="Email" style={{ background: '#dbeafe', color: '#1e40af', border: 'none', padding: '5px', borderRadius: '6px', cursor: 'pointer' }}><Mail size={13} /></button>
@@ -368,9 +379,10 @@ export default function EventRegistrations() {
                 <Row label="Qualification" value={showDetail.qualification} />
                 <Row label="Organization" value={showDetail.organization} />
                 {showDetail.is_member && <Row label="Member ID" value={showDetail.member_id} />}
-                {showDetail.is_member && <Row label="Member Type" value={showDetail.member_category} capitalize />}
+                {showDetail.is_member && <Row label="Member Type" value={showDetail.member_plan_label||planLabel(showDetail.member_category)} />}
               </Section>
 
+              {showDetail.custom_responses?.length>0 && <Section title="Additional registration information">{showDetail.custom_responses.map(r=><Row key={r.key} label={r.label} value={typeof r.value==='boolean'?(r.value?'Yes':'No'):r.value}/>)}</Section>}
               {/* Address */}
               {(showDetail.address_line1 || showDetail.address_state) && (
                 <Section title="Address">
@@ -518,7 +530,7 @@ export default function EventRegistrations() {
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Organization</label><input value={editForm.organization} onChange={e => setEditForm(f => ({ ...f, organization: e.target.value }))} className="form-input" /></div>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Category</label>
                 <select value={editForm.registration_category} onChange={e => setEditForm(f => ({ ...f, registration_category: e.target.value }))} className="form-select">
-                  <option value="member">IDSEA Member</option><option value="non_member">Non-Member</option><option value="student">Student/JRF/SRF/RA/Retired</option><option value="international">International</option>
+                  {categoryKeys.map(key=><option key={key} value={key}>{categoryLabel(key)}</option>)}
                 </select>
               </div>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Accommodation</label>
@@ -618,7 +630,7 @@ export default function EventRegistrations() {
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Phone</label><input value={manualForm.phone} onChange={e => setManualForm(f => ({ ...f, phone: e.target.value }))} className="form-input" data-testid="manual-phone" /></div>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Category</label>
                 <select value={manualForm.registration_category} onChange={e => setManualForm(f => ({ ...f, registration_category: e.target.value, is_member: e.target.value === 'member' }))} className="form-select" data-testid="manual-category">
-                  <option value="member">IDSEA Member</option><option value="non_member">Non-Member</option><option value="student">Student/JRF/SRF/RA/Retired</option><option value="international">International</option>
+                  {categoryKeys.map(key=><option key={key} value={key}>{categoryLabel(key)}</option>)}
                 </select>
               </div>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Organization</label><input value={manualForm.organization} onChange={e => setManualForm(f => ({ ...f, organization: e.target.value }))} className="form-input" /></div>

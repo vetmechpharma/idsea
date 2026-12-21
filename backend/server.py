@@ -120,6 +120,8 @@ class Member(BaseModel):
     qualification: Optional[str] = ""
     specialization: Optional[str] = ""
     organization: Optional[str] = ""
+    farm_name: Optional[str] = ""
+    application_form_profile: Optional[str] = ""
     permanent_address: Optional[dict] = Field(default_factory=lambda: {"line1": "", "line2": "", "line3": "", "state": "", "district": "", "pincode": ""})
     contact_address: Optional[dict] = Field(default_factory=lambda: {"line1": "", "line2": "", "line3": "", "state": "", "district": "", "pincode": ""})
     contact_same_as_permanent: Optional[bool] = False
@@ -155,6 +157,7 @@ class MemberCreate(BaseModel):
     qualification: Optional[str] = ""
     specialization: Optional[str] = ""
     organization: Optional[str] = ""
+    farm_name: Optional[str] = ""
     permanent_address: Optional[dict] = Field(default_factory=lambda: {"line1": "", "line2": "", "line3": "", "state": "", "district": "", "pincode": ""})
     contact_address: Optional[dict] = Field(default_factory=lambda: {"line1": "", "line2": "", "line3": "", "state": "", "district": "", "pincode": ""})
     contact_same_as_permanent: Optional[bool] = False
@@ -180,6 +183,7 @@ class MemberUpdate(BaseModel):
     qualification: Optional[str] = None
     specialization: Optional[str] = None
     organization: Optional[str] = None
+    farm_name: Optional[str] = None
     permanent_address: Optional[dict] = None
     contact_address: Optional[dict] = None
     contact_same_as_permanent: Optional[bool] = None
@@ -226,6 +230,7 @@ class Event(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     title: str
     conference_config: Optional[dict] = None
+    registration_master: Optional[dict] = None
     date: str
     end_date: Optional[str] = ""
     venue: str
@@ -251,6 +256,7 @@ class EventCreate(BaseModel):
     title: str
     lifecycle_reason: Optional[str] = None
     conference_config: Optional[dict] = None
+    registration_master: Optional[dict] = None
     date: str
     end_date: Optional[str] = ""
     venue: str
@@ -274,6 +280,14 @@ class EventCreate(BaseModel):
 class EventRegistration(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     event_id: str
+    custom_responses: List[dict] = Field(default_factory=list)
+    delegate_id: Optional[str] = None
+    coupon_code: Optional[str] = ""
+    discount_amount: float = 0
+    complimentary_reason: Optional[str] = ""
+    currency: Optional[str] = None
+    registration_category_label: Optional[str] = ""
+    fee_tier_name: Optional[str] = ""
     is_member: bool = False
     member_id: Optional[str] = ""
     member_category: Optional[str] = ""
@@ -464,6 +478,7 @@ class PaymentOrder(BaseModel):
     membership_type: Optional[str] = ""
     event_registration_id: Optional[str] = ""
     purpose: str = "membership"
+    event_access_token: Optional[str] = ""
 
 
 class PaymentVerify(BaseModel):
@@ -565,7 +580,7 @@ async def get_current_admin(request: Request, credentials: HTTPAuthorizationCred
             path = request.url.path
             allowed = request.method == "GET" and (
                 path in ("/api/auth/me", "/api/admin/events") or
-                re.fullmatch(r"/api/admin/events/[^/]+/(dashboard|preview|registrations|registrations/export|registrations/export/pdf|registrations/accommodation-report)", path)
+                re.fullmatch(r"/api/admin/events/[^/]+/(dashboard|preview|registrations|registrations/export|registrations/export/pdf|registrations/accommodation-report|delegates/[^/]+)", path)
             )
             if not allowed:
                 raise HTTPException(403, "Conference staff access is limited to assigned event operations")
@@ -926,6 +941,9 @@ def generate_registration_pdf(member: dict) -> bytes:
         ["Organization", member.get("organization", "")],
         ["Country", member.get("country", "India")],
     ]
+    if member.get("application_form_profile")=="farmer" or (not member.get("application_form_profile") and member.get("membership_type")=="farmer"):
+        personal_data=[row for row in personal_data if row[0] not in ("Qualification","Specialization","Organization")]
+        personal_data.insert(3,["Farm Name",member.get("farm_name") or "Not provided"])
     t = Table(personal_data, colWidths=[140, 370])
     t.setStyle(TableStyle([
         ('FONTNAME', (0, 0), (0, -1), 'Helvetica-Bold'),
@@ -1362,28 +1380,67 @@ async def get_public_stats():
     }
 
 
+# Resolve legacy membership keys without rewriting stored members, plans or IDs.
+def membership_key_text(value):
+    return re.sub(r"[^a-z0-9]+"," ",str(value or "").strip().lower()).strip()
+
+def membership_key_family(value):
+    key=re.sub(r"\b(?:membership|memberships|member|members|plan|plans)\b"," ",membership_key_text(value))
+    key=" ".join(key.split())
+    aliases={
+        "academic":"academic","academics":"academic",
+        "entrepreneur":"entrepreneur","entrepreneurs":"entrepreneur",
+        "corporate":"corporate","corporates":"corporate",
+        "international":"international","international delegate":"international","international delegates":"international",
+        "student":"student","students":"student","ug student":"student","ug students":"student",
+        "undergraduate student":"student","undergraduate students":"student",
+        "under graduate student":"student","under graduate students":"student",
+        "farmer":"farmer","farmers":"farmer","small scale farmer":"farmer","small scale farmers":"farmer"}
+    return aliases.get(key,"")
+
+def resolve_membership_plan(value,plans):
+    exact=[p for p in plans if p.get("key")==value]
+    if len(exact)==1: return exact[0]
+    if exact: return None
+    normalized=membership_key_text(value)
+    if not normalized: return None
+    matches=[p for p in plans if normalized in (membership_key_text(p.get("key")),membership_key_text(p.get("label")))]
+    if len(matches)==1: return matches[0]
+    if matches: return None
+    family=membership_key_family(value)
+    matches=[p for p in plans if family and family in (membership_key_family(p.get("key")),membership_key_family(p.get("label")))]
+    return matches[0] if len(matches)==1 else None
+
+async def membership_catalogue_all():
+    plans=await db.membership_plans.find({},{"_id":0}).to_list(None)
+    return plans if plans else await public_get_membership_plans()
+
+async def membership_filter_value(value):
+    plans=await membership_catalogue_all()
+    target=resolve_membership_plan(value,plans)
+    if not target:
+        return value
+    keys=await db.members.distinct("membership_type")
+    return {"$in":list(dict.fromkeys([target["key"]]+[k for k in keys if isinstance(k,str) and (resolve_membership_plan(k,plans) or {}).get("key")==target["key"]]))}
+
+def membership_student_format(value,plan=None):
+    return membership_key_family(value)=="student" or membership_key_family((plan or {}).get("label"))=="student"
+
 @api_router.get("/public/member-stats")
-async def get_public_member_stats():
-    """Category-wise member registration counts"""
-    pipeline = [
-        {"$group": {"_id": "$membership_type", "count": {"$sum": 1}}}
-    ]
-    results = await db.members.aggregate(pipeline).to_list(20)
-    category_counts = {}
+async def get_public_member_stats(approved_only: bool = False):
+    query={"status":"approved"} if approved_only else {}
+    plans=await membership_catalogue_all()
+    active=[p for p in plans if p.get("enabled") is True and p.get("key")]
+    results=await db.members.aggregate([{"$match":query},{"$group":{"_id":"$membership_type","count":{"$sum":1}}}]).to_list(None)
+    counts={p["key"]:0 for p in active}
+    unmatched=0
     for r in results:
-        key = r["_id"]
-        if not key:
-            continue
-        # Merge student and students_membership into one
-        if key in ("student", "students_membership"):
-            category_counts["students_membership"] = category_counts.get("students_membership", 0) + r["count"]
-        else:
-            category_counts[key] = r["count"]
-    total = await db.members.count_documents({})
-    return {
-        "total": total,
-        "categories": category_counts
-    }
+        plan=resolve_membership_plan(r.get("_id"),plans)
+        key=(plan or {}).get("key")
+        if key in counts: counts[key]+=r["count"]
+        else: unmatched+=r["count"]
+    return {"total":sum(r["count"] for r in results),"categories":counts,
+            "category_labels":{p["key"]:p.get("label") or p["key"] for p in active},"unmatched":unmatched}
 
 
 @api_router.get("/public/members")
@@ -1399,10 +1456,7 @@ async def get_public_members(
     if specialization:
         query["specialization"] = {"$regex": specialization, "$options": "i"}
     if membership_type and membership_type != "all":
-        if membership_type in ("student", "students_membership"):
-            query["membership_type"] = {"$in": ["student", "students_membership"]}
-        else:
-            query["membership_type"] = membership_type
+        query["membership_type"] = await membership_filter_value(membership_type)
     if search:
         query["$or"] = [
             {"name": {"$regex": search, "$options": "i"}},
@@ -1410,15 +1464,47 @@ async def get_public_members(
             {"specialization": {"$regex": search, "$options": "i"}}
         ]
     members = await db.members.find(query, {"_id": 0, "phone": 0, "address": 0}).to_list(500)
+    plans=await membership_catalogue_all()
+    for member in members:
+        plan=resolve_membership_plan(member.get("membership_type"),plans)
+        if plan:
+            member["membership_plan_key"]=plan["key"]
+            member["membership_plan_label"]=plan.get("label") or plan["key"]
+            member["membership_plan_family"]=membership_key_family(plan["key"]) or membership_key_family(plan.get("label"))
     return members
 
 
+def membership_form_profile(plan):
+    # Compatibility for existing farmer plan; explicit configuration wins.
+    return plan.get("form_profile") or ("farmer" if plan.get("key")=="farmer" else "standard")
+
 @api_router.post("/public/members/apply")
 async def apply_membership(data: MemberCreate, background_tasks: BackgroundTasks):
+    plans=await public_get_membership_plans()
+    plan=next((p for p in plans if p.get("key")==data.membership_type),None)
+    if not plan:
+        raise HTTPException(400,"Membership plan is unavailable")
+    profile=membership_form_profile(plan)
+    if profile=="farmer":
+        if data.prefix not in ("Mr.","Mrs.","Ms."):
+            raise HTTPException(400,"Select Mr., Mrs. or Ms.")
+        if not data.name.strip() or not data.email.strip() or not (data.phone or "").strip() or not data.photo_url:
+            raise HTTPException(400,"Name, email, phone and profile photo are required")
+        address=data.permanent_address or {}
+        if any(not str(address.get(k) or "").strip() for k in ("line1","line2","line3","state","district","pincode")):
+            raise HTTPException(400,"Complete the permanent address")
+        data.farm_name=(data.farm_name or "").strip()
+        if len(data.farm_name)>200:
+            raise HTTPException(400,"Farm name must be at most 200 characters")
+        data.qualification=""
+        data.specialization=""
+        data.organization=""
+    else:
+        data.farm_name=""
     existing = await db.members.find_one({"email": data.email})
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
-    member = Member(**{**data.model_dump(), "payment_status": "pending"})
+    member = Member(**{**data.model_dump(), "payment_status": "pending", "application_form_profile":profile})
     member.join_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     # Derive state from permanent_address for backward compat
     if data.permanent_address and data.permanent_address.get("state"):
@@ -1442,7 +1528,7 @@ async def apply_membership(data: MemberCreate, background_tasks: BackgroundTasks
                 variables = {
                     "member_name": _full_name(member.model_dump()), "email": member.email,
                     "phone": member.phone or "", "qualification": member.qualification or "",
-                    "organization": member.organization or "", "membership_type": label,
+                    "organization": member.organization or "", "farm_name": member.farm_name or "", "membership_type": label,
                     "state": member.state or "", "payment_status": member.payment_status,
                     "application_date": member.join_date,
                 }
@@ -1606,7 +1692,166 @@ def validate_conference_config(data):
     if c.get("mode") and c["mode"] not in ("physical", "virtual", "hybrid"):
         raise HTTPException(400, "Invalid event mode")
 
+REGISTRATION_CATEGORY_KEYS = ("member", "non_member", "student", "international")
+REGISTRATION_FIELD_TYPES = ("text", "textarea", "select", "checkbox", "date", "number")
+
+def validate_registration_master(master):
+    if master is None:
+        return
+    if not isinstance(master,dict) or set(master)-{"categories","fields","member_plans","delegate_prefix","delegate_digits"}:
+        raise HTTPException(400,"Invalid registration master")
+    prefix=master.get("delegate_prefix","")
+    digits=master.get("delegate_digits",5)
+    if not isinstance(prefix,str) or (prefix and not re.fullmatch(r"[A-Z0-9][A-Z0-9-]{0,19}",prefix)) or type(digits) is not int or not 3<=digits<=8:
+        raise HTTPException(400,"Invalid delegate ID prefix or serial length")
+    categories=master.get("categories",{})
+    if not isinstance(categories,dict) or len(categories)>50 or any(k not in REGISTRATION_CATEGORY_KEYS and not re.fullmatch(r"custom_[a-z0-9_]{1,32}",k) for k in categories):
+        raise HTTPException(400,"Invalid registration categories")
+    for key,category in categories.items():
+        if not isinstance(category,dict) or set(category)-{"label","enabled","description"} or not isinstance(category.get("label",""),str) or len(category.get("label",""))>120 or type(category.get("enabled",True)) is not bool:
+            raise HTTPException(400,"Invalid category settings")
+    member_plans=master.get("member_plans",{})
+    if not isinstance(member_plans,dict) or len(member_plans)>500 or any(not isinstance(k,str) or not isinstance(v,dict) or set(v)-{"enabled"} or type(v.get("enabled",True)) is not bool for k,v in member_plans.items()):
+        raise HTTPException(400,"Invalid membership plan settings")
+    fields=master.get("fields",[])
+    if not isinstance(fields,list) or len(fields)>30:
+        raise HTTPException(400,"Maximum 30 custom fields")
+    keys=set()
+    for field in fields:
+        if not isinstance(field,dict) or set(field)-{"key","label","type","required","options"}:
+            raise HTTPException(400,"Invalid custom field")
+        key=field.get("key","")
+        label=field.get("label","")
+        kind=field.get("type","")
+        if not isinstance(key,str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,39}",key) or key in keys or not isinstance(label,str) or not label.strip() or len(label)>120 or kind not in REGISTRATION_FIELD_TYPES or type(field.get("required",False)) is not bool:
+            raise HTTPException(400,"Each custom field needs a unique key, label and valid type")
+        keys.add(key)
+        options=field.get("options",[])
+        if not isinstance(options,list) or len(options)>30 or any(not isinstance(x,str) or not x.strip() or len(x)>120 for x in options) or len(set(options))!=len(options) or (kind=="select" and not options):
+            raise HTTPException(400,"Invalid dropdown options")
+
+def registration_custom_responses(event, data):
+    master=event.get("registration_master") or {}
+    validate_registration_master(master)
+    category=data.get("registration_category","")
+    if (category not in REGISTRATION_CATEGORY_KEYS and category not in master.get("categories",{})) or master.get("categories",{}).get(category,{}).get("enabled") is False:
+        raise HTTPException(400,"Registration category unavailable")
+    answers=data.get("custom_answers",{})
+    if not isinstance(answers,dict):
+        raise HTTPException(400,"Invalid custom answers")
+    responses=[]
+    for field in master.get("fields",[]):
+        value=answers.get(field["key"],False if field["type"]=="checkbox" else "")
+        kind=field["type"]
+        if kind=="checkbox":
+            if type(value) is not bool or (field.get("required") and not value):
+                raise HTTPException(400,"Please confirm "+field["label"])
+        else:
+            if not isinstance(value,str) or len(value)>2000:
+                raise HTTPException(400,"Invalid answer for "+field["label"])
+            value=value.strip()
+            if field.get("required") and not value:
+                raise HTTPException(400,"Required: "+field["label"])
+            if value and kind=="select" and value not in field.get("options",[]):
+                raise HTTPException(400,"Invalid selection for "+field["label"])
+            if value and kind=="date":
+                try:
+                    datetime.strptime(value,"%Y-%m-%d")
+                except ValueError:
+                    raise HTTPException(400,"Invalid date for "+field["label"])
+            if value and kind=="number":
+                import math
+                try:
+                    if not math.isfinite(float(value)):
+                        raise ValueError()
+                except ValueError:
+                    raise HTTPException(400,"Invalid number for "+field["label"])
+        responses.append({"key":field["key"],"label":field["label"],"value":value})
+    return responses
+
+def event_current_fee_tier(event):
+    from datetime import timedelta
+    today=(datetime.now(timezone.utc)+timedelta(hours=5,minutes=30)).date().isoformat()
+    tiers=sorted(event.get("fee_tiers") or [],key=lambda t:t.get("deadline") or "")
+    return next((t for t in tiers if t.get("deadline") and today<=t["deadline"]),tiers[-1] if tiers else None)
+
+def event_fee_key(category,member_plan):
+    return "member_plan_"+member_plan if category=="member" and member_plan else category
+
+def event_fee_value(value):
+    import math
+    try:
+        amount=float(value)
+        if not math.isfinite(amount) or amount<0 or amount>100000000:
+            raise ValueError()
+        return round(amount,2)
+    except (ValueError,TypeError,OverflowError):
+        raise HTTPException(400,"Invalid configured event fee")
+
+async def calculate_event_registration_price(event,data):
+    category=data["registration_category"]
+    plan_key=data.get("member_category") or ""
+    fee_key=event_fee_key(category,plan_key)
+    currency="USD" if category=="international" else "INR"
+    tier=event_current_fee_tier(event)
+    fees=(tier or {}).get("fees") or {}
+    if category.startswith("custom_") and fee_key not in fees:
+        raise HTTPException(400,"Registration fee has not been configured for this category")
+    registration_fee=event_fee_value(fees.get(fee_key,fees.get(category,event.get("registration_fee",0) if not tier else 0)))
+    accom=event.get("accommodation") or {}
+    choice=data.get("accommodation_choice") or "none"
+    if not accom.get("enabled"):
+        choice="none"
+    if choice not in ("none","self","default","premium_hotel"):
+        raise HTTPException(400,"Invalid accommodation selection")
+    accommodation_fee=hotel_tax_percent=hotel_base_amount=hotel_tax_amount=0
+    if choice=="default":
+        free=accom.get("free_categories") or []
+        if fee_key not in free and category not in free:
+            prices=(tier or {}).get("accommodation_fees") or {}
+            accommodation_fee=event_fee_value(prices.get(fee_key,prices.get(category,0)))
+    elif choice=="premium_hotel":
+        hotel=next((h for h in event.get("premium_hotels",[]) if h.get("name")==data.get("hotel_name")),None)
+        room=next((r for r in (hotel or {}).get("room_types",[]) if r.get("type")==data.get("hotel_room_type")),None)
+        if not room:
+            raise HTTPException(400,"Selected hotel or room is unavailable")
+        hotel_base_amount=event_fee_value(room.get("price_usd" if currency=="USD" else "price",0))
+        hotel_tax_percent=event_fee_value(hotel.get("tax_percent",0))
+        import math
+        hotel_tax_amount=math.floor(hotel_base_amount*hotel_tax_percent/100+0.5)
+        accommodation_fee=hotel_base_amount+hotel_tax_amount
+    persons=data.get("additional_persons") or []
+    if not isinstance(persons,list) or len(persons)>50 or any(not isinstance(p,dict) for p in persons):
+        raise HTTPException(400,"Invalid additional persons")
+    persons=[p for p in persons if str(p.get("name") or "").strip()] if choice in ("default","premium_hotel") else []
+    person_fee=len(persons)*event_fee_value(event.get("additional_person_fee_usd" if currency=="USD" else "additional_person_fee",0))
+    addons=data.get("selected_addons") or []
+    if not isinstance(addons,list) or any(not isinstance(a,str) for a in addons):
+        raise HTTPException(400,"Invalid add-ons")
+    addons=list(dict.fromkeys(addons))
+    addon_catalogue={a.get("name"):a for a in event.get("registration_addons",[])}
+    if any(a not in addon_catalogue for a in addons):
+        raise HTTPException(400,"Selected add-on is unavailable")
+    addon_fee=sum(event_fee_value(addon_catalogue[a].get("fee_usd" if currency=="USD" else "fee_inr",0)) for a in addons)
+    membership_fee=0
+    wants_membership=bool(data.get("wants_membership")) and category!="member"
+    if wants_membership:
+        if not event.get("allow_membership_registration"):
+            raise HTTPException(400,"Membership add-on is not available")
+        plans=await public_get_membership_plans()
+        plan=next((p for p in plans if p.get("key")==data.get("membership_type")),None)
+        if not plan:
+            raise HTTPException(400,"Selected membership plan is unavailable")
+        membership_fee=event_fee_value(plan.get("fee_usd" if currency=="USD" else "fee_inr",0))
+        if membership_fee<=0:
+            raise HTTPException(400,"Membership fee is unavailable in this currency")
+    total=round(registration_fee+accommodation_fee+person_fee+addon_fee+membership_fee,2)
+    data.update({"currency":currency,"registration_fee":registration_fee,"accommodation_choice":choice,"accommodation_fee":accommodation_fee,"hotel_tax_percent":hotel_tax_percent,"hotel_base_amount":hotel_base_amount,"hotel_tax_amount":hotel_tax_amount,"additional_persons":persons,"additional_persons_fee":person_fee,"selected_addons":addons,"addon_fee":addon_fee,"wants_membership":wants_membership,"membership_type":data.get("membership_type","") if wants_membership else "","membership_fee":membership_fee,"total_amount":total,"fee_tier_name":(tier or {}).get("name","")})
+    data["registration_category_label"]=(event.get("registration_master") or {}).get("categories",{}).get(category,{}).get("label") or category.replace("_"," ").title()
+    return data
+
 async def validate_event_config_write(data, event_id=None):
+    validate_registration_master(data.get("registration_master"))
     validate_conference_config(data)
     c = data.get("conference_config") or {}
     slug = c.get("slug")
@@ -1963,17 +2208,19 @@ async def admin_get_members(
     if status and status != "all":
         query["status"] = status
     if membership_type and membership_type != "all":
-        if membership_type in ("student", "students_membership"):
-            query["membership_type"] = {"$in": ["student", "students_membership"]}
-        else:
-            query["membership_type"] = membership_type
+        query["membership_type"] = await membership_filter_value(membership_type)
     if search:
         query["$or"] = [
             {"name": {"$regex": search, "$options": "i"}},
             {"email": {"$regex": search, "$options": "i"}},
             {"organization": {"$regex": search, "$options": "i"}}
         ]
-    return await db.members.find(query, {"_id": 0}).to_list(1000)
+    members=await db.members.find(query, {"_id": 0}).to_list(1000)
+    plans=await membership_catalogue_all()
+    for member in members:
+        plan=resolve_membership_plan(member.get("membership_type"),plans)
+        if plan: member["membership_plan_label"]=plan.get("label") or plan["key"]
+    return members
 
 
 @api_router.get("/admin/members/{member_id}")
@@ -2529,12 +2776,23 @@ async def conference_dashboard(event_id: str, admin=Depends(get_current_admin)):
     query = {"event_id": event_id}
     registrations = await db.event_registrations.count_documents(query)
     paid = await db.event_registrations.count_documents({**query, "payment_status": "paid"})
+    complimentary=await db.event_registrations.count_documents({**query,"payment_status":"complimentary"})
     categories = await db.event_registrations.aggregate([{"$match": query},{"$group":{"_id":"$registration_category","count":{"$sum":1}}}]).to_list(None)
     currencies = await db.event_registrations.aggregate([{"$match":query},{"$lookup":{"from":"payments","localField":"id","foreignField":"event_registration_id","as":"payments"}},{"$unwind":"$payments"},{"$match":{"payments.status":"paid"}},{"$group":{"_id":"$payments.currency","amount":{"$sum":"$payments.amount"}}}]).to_list(None)
+    member_plan_counts=await db.event_registrations.aggregate([{"$match":{**query,"is_member":True,"member_category":{"$exists":True,"$nin":["",None]}}},{"$group":{"_id":"$member_category","count":{"$sum":1}}}]).to_list(None)
+    plans=await membership_catalogue_all()
+    combined={}
+    for row in member_plan_counts:
+        plan=resolve_membership_plan(row["_id"],plans)
+        key=(plan or {}).get("key") or row["_id"]
+        if key not in combined:
+            combined[key]={"_id":key,"label":(plan or {}).get("label") or key,"count":0}
+        combined[key]["count"]+=row["count"]
+    member_plan_counts=list(combined.values())
     trend = await db.event_registrations.aggregate([{"$match":{**query,"created_at":{"$type":"string"}}},{"$group":{"_id":{"$substrBytes":["$created_at",0,10]},"count":{"$sum":1}}},{"$sort":{"_id":-1}},{"$limit":90}]).to_list(90)
     permissions = (event.get("conference_config") or {}).get("staff_permissions",{}).get(admin["id"],["view","preview","registrations","export"]) if admin.get("role")=="conference_staff" else ["view","preview","registrations","export"]
-    return {"trend":list(reversed(trend)),"permissions":permissions,"event":public_event_payload(event),"registration_count":registrations,"paid_count":paid,
-        "not_paid_count":registrations-paid,"categories":categories,"payment_totals":currencies,
+    return {"member_plan_counts":member_plan_counts,"trend":list(reversed(trend)),"permissions":permissions,"event":public_event_payload(event),"registration_count":registrations,"paid_count":paid,
+        "complimentary_count":complimentary,"not_paid_count":registrations-paid-complimentary,"categories":categories,"payment_totals":currencies,
         "accommodation_count":await db.event_registrations.count_documents({**query,"accommodation_choice":{"$exists":True,"$nin":["","none",None]}}),
         "sponsor_count":await db.sponsors.count_documents(query),
         "certificate_count":await db.certificate_records.count_documents(query),
@@ -2659,6 +2917,8 @@ async def admin_update_event(event_id: str, data: EventCreate, admin=Depends(get
     reason = (payload.pop("lifecycle_reason",None) or "").strip()[:500]
     if "conference_config" not in data.model_fields_set:
         payload.pop("conference_config", None)
+    if "registration_master" not in data.model_fields_set:
+        payload.pop("registration_master",None)
     await validate_event_config_write(payload, event_id)
     previous = await require_event_access(admin,event_id)
     if "conference_config" in payload:
@@ -2702,15 +2962,10 @@ async def get_event_registration_info(event_id: str):
         raise HTTPException(status_code=404, detail="Event not found")
     if not event_registration_open(event):
         raise HTTPException(status_code=400, detail="Registration not enabled for this event")
-    # Get membership plans from DB
-    plans = await db.membership_plans.find({}, {"_id": 0}).to_list(100)
-    if not plans:
-        plans = [
-            {"key": "academic", "label": "Academic", "fee_inr": 3100, "fee_usd": 50, "enabled": True},
-            {"key": "entrepreneur", "label": "Entrepreneur", "fee_inr": 5100, "fee_usd": 75, "enabled": True},
-            {"key": "corporate", "label": "Corporate", "fee_inr": 25100, "fee_usd": 300, "enabled": True},
-            {"key": "international", "label": "International Delegates", "fee_inr": 0, "fee_usd": 100, "enabled": True},
-        ]
+    # Use the shared membership catalogue, including newly created plans.
+    plans = await public_get_membership_plans()
+    member_settings = (event.get("registration_master") or {}).get("member_plans",{})
+    eligible_plans = [{"key":p["key"],"label":p.get("label") or p["key"]} for p in plans if member_settings.get(p["key"],{}).get("enabled") is not False]
     return {
         "id": event["id"],
         "title": event["title"],
@@ -2721,9 +2976,14 @@ async def get_event_registration_info(event_id: str):
         "description": event.get("description", ""),
         "image_url": event.get("image_url", ""),
         "fee_tiers": event.get("fee_tiers", []),
+        "registration_master": event.get("registration_master") or {},
+        "current_fee_tier":event_current_fee_tier(event),
+        "registration_fee":event.get("registration_fee",0),
         "accommodation": event.get("accommodation", {}),
         "allow_membership_registration": event.get("allow_membership_registration", False),
         "membership_plans": plans,
+        "event_member_plans": eligible_plans,
+        "capacity": await capacity_snapshot(event_id),
         "additional_person_fee": event.get("additional_person_fee", 0),
         "additional_person_fee_usd": event.get("additional_person_fee_usd", 0),
         "registration_addons": event.get("registration_addons", []),
@@ -2731,18 +2991,116 @@ async def get_event_registration_info(event_id: str):
     }
 
 
-@api_router.get("/public/members/lookup")
-async def lookup_member_by_phone(phone: str):
-    if not phone or len(phone) < 5:
-        raise HTTPException(status_code=400, detail="Invalid phone number")
-    member = await db.members.find_one(
-        {"phone": {"$regex": phone.strip().replace("+", "\\+"), "$options": "i"}, "status": "approved"},
-        {"_id": 0, "name": 1, "email": 1, "phone": 1, "membership_type": 1, "membership_id": 1, "organization": 1, "qualification": 1, "state": 1, "id": 1}
-    )
-    if not member:
-        return {"found": False}
-    return {"found": True, "member": member}
+# Event verification tokens are opaque and stored only as hashes.
+def event_token_hash(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
+async def issue_event_access(event_id,purpose,entity_id):
+    import secrets
+    from datetime import timedelta
+    token=secrets.token_urlsafe(32)
+    await db.event_access_tokens.create_index("expires_at",expireAfterSeconds=0)
+    await db.event_access_tokens.insert_one({"_id":event_token_hash(token),"event_id":event_id,"purpose":purpose,"entity_id":entity_id,"expires_at":datetime.now(timezone.utc)+timedelta(hours=1)})
+    return token
+
+async def require_event_token(token,event_id,purpose,entity_id):
+    if not isinstance(token,str) or not 30<=len(token)<=100:
+        raise HTTPException(401,"Please verify your email again")
+    access=await db.event_access_tokens.find_one({"_id":event_token_hash(token),"event_id":event_id,"purpose":purpose,"entity_id":entity_id,"expires_at":{"$gt":datetime.now(timezone.utc)}})
+    if not access:
+        raise HTTPException(401,"Verification expired. Please verify your email again")
+
+async def event_verification_indexes():
+    await db.event_verification.create_index("expires_at",expireAfterSeconds=0)
+    await db.event_access_tokens.create_index("expires_at",expireAfterSeconds=0)
+    await db.event_verification_limits.create_index("expires_at",expireAfterSeconds=0)
+
+@api_router.post("/public/events/{event_id}/verification/request")
+async def request_event_verification(event_id:str,data:dict,background_tasks:BackgroundTasks):
+    import secrets
+    from datetime import timedelta
+    purpose=data.get("purpose")
+    email=str(data.get("email") or "").strip().lower()
+    mid=str(data.get("membership_id") or "").strip()
+    if purpose not in ("member","recovery","waitlist") or len(email)>254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email) or len(mid)>100 or (purpose=="member" and not mid):
+        raise HTTPException(400,"Enter valid verification details")
+    event=await db.events.find_one(event_public_query(event_id),{"_id":0,"id":1,"title":1,"status":1,"registration_enabled":1,"is_visible":1,"conference_config":1,"date":1})
+    if not event or (purpose in ("member","waitlist") and not event_registration_open(event)):
+        raise HTTPException(404,"Event unavailable")
+    event_id=event["id"]
+    if purpose=="waitlist":
+        capacity=await capacity_snapshot(event_id)
+        if not capacity["full"] or not capacity["waitlist_enabled"]:
+            raise HTTPException(409,"Waiting list is not currently available")
+    await event_verification_indexes()
+    now=datetime.now(timezone.utc)
+    # One atomic fixed-window counter per email and a global per-minute limit.
+    for label,limit,bucket,expiry in (("email:"+email,5,int(now.timestamp())//900,1800),("global",120,int(now.timestamp())//60,120)):
+        key=event_token_hash(label+":"+str(bucket))
+        count=await db.event_verification_limits.find_one_and_update({"_id":key},{"$inc":{"count":1},"$setOnInsert":{"expires_at":now+timedelta(seconds=expiry)}},upsert=True,return_document=ReturnDocument.AFTER)
+        if count["count"]>limit:
+            raise HTTPException(429,"Too many verification requests. Try again later.")
+    email_query={"$regex":"^"+re.escape(email)+"$","$options":"i"}
+    if purpose=="member":
+        entity=await db.members.find_one({"membership_id":mid,"email":email_query,"status":"approved"},{"_id":0,"id":1,"email":1})
+    elif purpose=="waitlist":
+        entity={"id":event_token_hash(event_id+"\n"+email),"email":email}
+    else:
+        matches=await db.event_registrations.find({"event_id":event_id,"email":email_query},{"_id":0,"id":1,"email":1}).limit(2).to_list(2)
+        entity=matches[0] if len(matches)==1 else None
+    challenge=secrets.token_urlsafe(24)
+    code=str(secrets.randbelow(1000000)).zfill(6)
+    # A random per-challenge secret avoids dependence on the legacy JWT fallback.
+    salt=secrets.token_hex(32)
+    digest=hmac.new(salt.encode(),code.encode(),hashlib.sha256).hexdigest()
+    await db.event_verification.insert_one({"_id":challenge,"event_id":event_id,"purpose":purpose,"entity_id":entity["id"] if entity else None,"salt":salt,"digest":digest,"attempts":0,"expires_at":now+timedelta(minutes=10)})
+    if entity:
+        async def deliver():
+            settings=await db.smtp_settings.find_one({},{"_id":0})
+            # Do not use membership CC or email logs for security codes.
+            await asyncio.to_thread(send_email_smtp,[entity["email"]],"IDSEA event verification code",f"<p>Your IDSEA verification code is <strong>{code}</strong>.</p><p>Valid for 10 minutes. Do not share this code.</p>",settings)
+        background_tasks.add_task(deliver)
+    return {"challenge":challenge,"message":"A verification code will be sent to the email address." if purpose=="waitlist" else "If the details match an existing record, a verification code will be sent to the registered email."}
+
+@api_router.post("/public/events/{event_id}/verification/confirm")
+async def confirm_event_verification(event_id:str,data:dict):
+    event=await db.events.find_one(event_public_query(event_id),{"_id":0,"id":1})
+    if not event:
+        raise HTTPException(404,"Event unavailable")
+    event_id=event["id"]
+    challenge=str(data.get("challenge") or "")
+    code=str(data.get("code") or "")
+    if not re.fullmatch(r"[0-9]{6}",code) or len(challenge)>100:
+        raise HTTPException(400,"Invalid verification code")
+    now=datetime.now(timezone.utc)
+    query={"_id":challenge,"event_id":event_id,"expires_at":{"$gt":now},"attempts":{"$lt":5},"used":{"$ne":True}}
+    record=await db.event_verification.find_one_and_update(query,{"$inc":{"attempts":1}},return_document=ReturnDocument.AFTER)
+    if not record or not record.get("entity_id") or not hmac.compare_digest(record["digest"],hmac.new(record["salt"].encode(),code.encode(),hashlib.sha256).hexdigest()):
+        raise HTTPException(400,"Invalid or expired verification code")
+    used=await db.event_verification.update_one({"_id":challenge,"used":{"$ne":True},"expires_at":{"$gt":now}},{"$set":{"used":True}})
+    if not used.modified_count:
+        raise HTTPException(400,"Verification code already used")
+    if record["purpose"]=="member":
+        member=await db.members.find_one({"id":record["entity_id"],"status":"approved"},{"_id":0,"id":1,"name":1,"email":1,"phone":1,"membership_id":1,"membership_type":1,"organization":1,"qualification":1,"state":1})
+        if not member:
+            raise HTTPException(400,"Membership unavailable")
+        matched_plan=resolve_membership_plan(member.get("membership_type"),await membership_catalogue_all())
+        if matched_plan:
+            member["membership_type"]=matched_plan["key"]
+        token=await issue_event_access(event_id,"member",member["id"])
+        return {"member":member,"token":token}
+    if record["purpose"]=="waitlist":
+        return {"token":await issue_event_access(event_id,"waitlist",record["entity_id"])}
+    registration=await db.event_registrations.find_one({"id":record["entity_id"],"event_id":event_id},{"_id":0,"id":1,"name":1,"email":1,"phone":1,"registration_category":1,"registration_category_label":1,"delegate_id":1,"registration_fee":1,"total_amount":1,"currency":1,"payment_status":1})
+    if not registration:
+        raise HTTPException(404,"Registration unavailable")
+    token=await issue_event_access(event_id,"payment",registration["id"])
+    return {"registration":registration,"token":token}
+
+@api_router.get("/public/members/lookup")
+async def lookup_member_by_phone(phone:str):
+    # Retired unauthenticated personal-data lookup.
+    raise HTTPException(410,"Verify your membership through the event registration form")
 
 @api_router.post("/public/events/{event_id}/register")
 async def register_for_event(event_id: str, data: dict, background_tasks: BackgroundTasks):
@@ -2752,8 +3110,34 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
     if not event_registration_open(event):
         raise HTTPException(status_code=400, detail="Registration not enabled")
 
-    # Duplicate check: if same email already registered for this event, return existing registration
-    email = data.get("email", "").strip().lower()
+    responses = registration_custom_responses(event,data)
+    email = str(data.get("email") or "").strip().lower()
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email) or not str(data.get("name") or "").strip() or not str(data.get("phone") or "").strip():
+        raise HTTPException(400,"Name, valid email and phone are required")
+    if data.get("registration_category") == "member":
+        # Resolve actual membership type from the stored member, never a supplied category.
+        mid = str(data.get("member_id") or "").strip()
+        if not mid:
+            raise HTTPException(400,"Membership ID required")
+        member = await db.members.find_one({"membership_id":mid,"status":"approved"},{"_id":0,"id":1,"membership_type":1,"email":1,"phone":1,"membership_id":1})
+        if not member or str(member.get("email") or "").strip().lower()!=email or re.sub(r"\D","",str(member.get("phone") or ""))!=re.sub(r"\D","",str(data.get("phone") or "")):
+            raise HTTPException(400,"Membership details do not match the approved record")
+        await require_event_token(data.get("member_access_token"),event_id,"member",member["id"])
+        plans=await public_get_membership_plans()
+        matched_plan=resolve_membership_plan(member.get("membership_type"),await membership_catalogue_all())
+        plan_key=(matched_plan or {}).get("key")
+        settings=(event.get("registration_master") or {}).get("member_plans",{})
+        if not any(p.get("key")==plan_key for p in plans) or settings.get(plan_key,{}).get("enabled") is False:
+            raise HTTPException(400,"Your membership plan is not available for this event")
+        data["is_member"]=True
+        data["member_category"]=plan_key
+        data["member_id"]=member["membership_id"]
+    else:
+        data["is_member"]=False
+        data["member_category"]=""
+        data["member_id"]=""
+    data=await calculate_event_registration_price(event,data)
+    # Never disclose another registration to an unauthenticated caller.
     if email:
         import re as _re
         safe_email = _re.escape(email)
@@ -2762,16 +3146,20 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
             {"_id": 0}
         )
         if existing_reg:
-            return {"message": "Registration already exists", "registration": existing_reg, "duplicate": True}
+            raise HTTPException(409,"A registration already exists for this email. Contact the event registration desk for payment recovery.")
 
     reg = EventRegistration(
         event_id=event_id,
+        custom_responses=responses,
+        currency=data["currency"],
+        registration_category_label=data["registration_category_label"],
+        fee_tier_name=data["fee_tier_name"],
         is_member=data.get("is_member", False),
         member_id=data.get("member_id", ""),
         member_category=data.get("member_category", ""),
         registration_category=data.get("registration_category", ""),
         name=data.get("name", ""),
-        email=data.get("email", ""),
+        email=email,
         phone=data.get("phone", ""),
         qualification=data.get("qualification", ""),
         organization=data.get("organization", ""),
@@ -2806,7 +3194,27 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
         payment_status="pending",
         payment_mode=data.get("payment_mode", "offline"),
     )
-    await db.event_registrations.insert_one(reg.model_dump())
+    await db.event_registrations.create_index("public_registration_key",unique=True,partialFilterExpression={"public_registration_key":{"$type":"string"}},name="unique_public_event_registration")
+    reg.delegate_id=await allocate_delegate_id(event)
+    reservation=await reserve_event_coupon(event,data,reg.id,email)
+    if reservation:
+        reg.coupon_code=reservation["code"]
+        reg.discount_amount=reservation["amount"]
+        reg.total_amount=round(reg.total_amount-reg.discount_amount,2)
+    if reg.total_amount==0:
+        reg.payment_status="complimentary"
+        reg.payment_mode="waiver"
+        reg.complimentary_reason="Configured event fees or coupon"
+    document=reg.model_dump()
+    document["public_registration_key"]=event_token_hash(event_id+"\n"+email)
+    try:
+        await capacity_insert(event_id, document)
+    except (DuplicateKeyError, HTTPException) as exc:
+        if reservation:
+            await db.event_coupons.update_one({"_id":reservation["key"],"claims.registration_id":reg.id},{"$inc":{"used":-1},"$pull":{"claims":{"registration_id":reg.id}}})
+        if isinstance(exc, HTTPException):
+            raise exc
+        raise HTTPException(409,"A registration already exists for this email. Use resume registration.")
 
     # If wants membership, create a pending member application
     if reg.wants_membership and reg.membership_type:
@@ -2838,13 +3246,170 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
              "event_venue": event.get("venue", ""), "venue_map_link": f'Map: {event.get("venue_map_link", "")}' if event.get("venue_map_link") else "", "total_amount": str(reg.total_amount), "payment_status": reg.payment_status}
         )
 
-    return {"message": "Registration successful", "registration": result}
+    payment_token=await issue_event_access(event_id,"payment",reg.id)
+    return {"message": "Registration successful", "registration": result,"event_access_token":payment_token}
 
+
+# Coupons are private event master records. Never return their catalogue publicly.
+def coupon_normalize(code):
+    return str(code or "").strip().upper()
+
+@api_router.get("/admin/events/{event_id}/offers")
+async def get_event_offers(event_id:str,admin=Depends(get_current_admin)):
+    event=await require_event_access(admin,event_id,"registrations")
+    coupons=await db.event_coupons.find({"event_id":event_id},{"_id":0,"claims":0}).sort("created_at",-1).limit(200).to_list(200)
+    groups=await db.event_delegate_groups.find({"event_id":event_id},{"_id":0}).sort("created_at",-1).limit(200).to_list(200)
+    plans=await public_get_membership_plans()
+    return {"event":{"id":event_id,"title":event.get("title"),"categories":(event.get("registration_master") or {}).get("categories",{})},"coupons":coupons,"groups":groups,"membership_plans":plans}
+
+@api_router.post("/admin/events/{event_id}/coupons")
+async def save_event_coupon(event_id:str,data:dict,admin=Depends(get_current_admin)):
+    event=await require_event_access(admin,event_id,"registrations")
+    code=coupon_normalize(data.get("code"))
+    kind=data.get("kind")
+    currency=data.get("currency","INR")
+    amount=event_fee_value(data.get("value"))
+    limit=data.get("usage_limit")
+    categories=data.get("categories",[])
+    plans=data.get("member_plans",[])
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{1,31}",code) or kind not in ("fixed","percent") or currency not in ("INR","USD") or amount<=0 or (kind=="percent" and amount>100) or type(limit) is not int or not 1<=limit<=10000 or type(data.get("enabled",True)) is not bool:
+        raise HTTPException(400,"Invalid coupon settings")
+    keys=set(REGISTRATION_CATEGORY_KEYS)|set((event.get("registration_master") or {}).get("categories",{}))
+    if not isinstance(categories,list) or any(not isinstance(k,str) or k not in keys for k in categories) or not isinstance(plans,list) or any(not isinstance(k,str) for k in plans):
+        raise HTTPException(400,"Invalid coupon eligibility")
+    plan_keys={p["key"] for p in await public_get_membership_plans()}
+    if any(k not in plan_keys for k in plans):
+        raise HTTPException(400,"Unknown membership plan")
+    start=data.get("start_date") or ""
+    end=data.get("end_date") or ""
+    for d in (start,end):
+        if d:
+            try:
+                if datetime.strptime(d,"%Y-%m-%d").date().isoformat()!=d:raise ValueError()
+            except (ValueError,TypeError):
+                raise HTTPException(400,"Invalid coupon dates")
+    if start and end and start>end:
+        raise HTTPException(400,"End date must follow start date")
+    # Code is the stable event-scoped key. Existing usage is never reset by editing.
+    key=event_token_hash(event_id+"\n"+code)
+    settings={"event_id":event_id,"code":code,"kind":kind,"currency":currency,"value":amount,"usage_limit":limit,"categories":list(dict.fromkeys(categories)),"member_plans":list(dict.fromkeys(plans)),"start_date":start,"end_date":end,"enabled":data.get("enabled",True),"updated_at":now_iso(),"updated_by":admin.get("username")}
+    existing=await db.event_coupons.find_one({"_id":key},{"used":1})
+    if existing and existing.get("used",0)>limit:
+        raise HTTPException(400,"Usage limit cannot be below existing redemptions")
+    await db.event_coupons.update_one({"_id":key},{"$set":settings,"$inc":{"revision":1},"$setOnInsert":{"used":0,"claims":[],"created_at":now_iso()}},upsert=True)
+    return {"message":"Coupon saved"}
+
+async def reserve_event_coupon(event,data,registration_id,email):
+    code=coupon_normalize(data.get("coupon_code"))
+    if not code:return None
+    key=event_token_hash(event["id"]+"\n"+code)
+    coupon=await db.event_coupons.find_one({"_id":key,"enabled":True},{"claims":0})
+    today=datetime.now(timezone(timedelta(hours=5,minutes=30))).date().isoformat()
+    if not coupon or coupon.get("currency")!=data["currency"] or (coupon.get("start_date") and today<coupon["start_date"]) or (coupon.get("end_date") and today>coupon["end_date"]) or (coupon.get("categories") and data["registration_category"] not in coupon["categories"]) or (coupon.get("member_plans") and (data["registration_category"]!="member" or data.get("member_category") not in coupon["member_plans"])):
+        raise HTTPException(400,"Coupon is unavailable for this registration")
+    fee=data["registration_fee"]
+    discount=min(fee,event_fee_value(fee*coupon["value"]/100 if coupon["kind"]=="percent" else coupon["value"]))
+    if discount<=0:raise HTTPException(400,"Coupon has no applicable registration fee")
+    claim={"registration_id":registration_id,"email_hash":event_token_hash(email),"amount":discount}
+    reserved=await db.event_coupons.update_one({"_id":key,"revision":coupon["revision"],"enabled":True,"used":{"$lt":coupon["usage_limit"]},"claims.email_hash":{"$ne":claim["email_hash"]}},{"$inc":{"used":1},"$push":{"claims":claim}})
+    if not reserved.modified_count:raise HTTPException(409,"Coupon limit reached, already used, or settings changed. Please retry or remove the code.")
+    return {"key":key,"code":code,"amount":discount}
+
+@api_router.post("/admin/events/{event_id}/complimentary")
+async def create_complimentary_delegate(event_id:str,data:dict,admin=Depends(get_current_admin)):
+    event=await require_event_access(admin,event_id,"registrations")
+    name=str(data.get("name") or "").strip()
+    email=str(data.get("email") or "").strip().lower()
+    phone=str(data.get("phone") or "").strip()
+    reason=str(data.get("reason") or "").strip()
+    category=str(data.get("registration_category") or "non_member")
+    if not name or len(name)>200 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email) or len(email)>254 or not phone or not reason or len(reason)>500 or category=="member":
+        raise HTTPException(400,"Name, email, phone, non-member category and reason are required")
+    if event.get("status") in ("archived","cancelled","completed","past"):
+        raise HTTPException(400,"Event is closed")
+    master=event.get("registration_master") or {}
+    if category not in REGISTRATION_CATEGORY_KEYS and category not in master.get("categories",{}):
+        raise HTTPException(400,"Unknown category")
+    if master.get("categories",{}).get(category,{}).get("enabled") is False:
+        raise HTTPException(400,"Category disabled")
+    if await db.event_registrations.find_one({"event_id":event_id,"email":{"$regex":"^"+re.escape(email)+"$","$options":"i"}}):
+        raise HTTPException(409,"Delegate already registered")
+    reg=EventRegistration(event_id=event_id,delegate_id=await allocate_delegate_id(event),name=name,email=email,phone=phone,registration_category=category,registration_category_label=master.get("categories",{}).get(category,{}).get("label") or category.replace("_"," ").title(),currency="USD" if category=="international" else "INR",payment_status="complimentary",payment_mode="waiver",complimentary_reason=reason)
+    await db.event_registrations.create_index("public_registration_key",unique=True,partialFilterExpression={"public_registration_key":{"$type":"string"}},name="unique_public_event_registration")
+    try:
+        await capacity_insert(event_id, {**reg.model_dump(),"public_registration_key":event_token_hash(event_id+"\n"+email),"complimentary_approved_by":admin.get("username"),"complimentary_approved_at":now_iso()})
+    except DuplicateKeyError:
+        raise HTTPException(409,"Delegate already registered")
+    return {"registration":reg.model_dump()}
+
+@api_router.post("/admin/events/{event_id}/groups")
+async def create_delegate_group(event_id:str,data:dict,admin=Depends(get_current_admin)):
+    await require_event_access(admin,event_id,"registrations")
+    name=str(data.get("name") or "").strip()
+    ids=data.get("registration_ids",[])
+    if not name or len(name)>150 or not isinstance(ids,list) or any(not isinstance(i,str) for i in ids) or not 2<=len(set(ids))<=50:
+        raise HTTPException(400,"Group name and 2–50 existing delegates required")
+    ids=list(dict.fromkeys(ids))
+    if await db.event_registrations.count_documents({"event_id":event_id,"id":{"$in":ids}})!=len(ids):
+        raise HTTPException(400,"All group members must belong to this event")
+    # Unique multikey index prevents a delegate joining two groups in the same event.
+    await db.event_delegate_groups.create_index([("event_id",1),("registration_ids",1)],unique=True,name="unique_event_group_members")
+    group={"id":str(uuid.uuid4()),"event_id":event_id,"name":name,"registration_ids":ids,"created_by":admin.get("username"),"created_at":now_iso()}
+    try:
+        await db.event_delegate_groups.insert_one(dict(group))
+    except DuplicateKeyError:
+        raise HTTPException(409,"One or more delegates already belong to a group")
+    return group
+
+async def allocate_delegate_id(event):
+    # Scoped sequence; never reset a counter when prefix or padding changes.
+    master=event.get("registration_master") or {}
+    prefix=master.get("delegate_prefix") or "EVT-"+event["id"].replace("-","")[:8].upper()
+    digits=master.get("delegate_digits",5)
+    await db.event_registrations.create_index([("event_id",1),("delegate_id",1)],unique=True,partialFilterExpression={"delegate_id":{"$type":"string","$gt":""}},name="unique_event_delegate_id")
+    counter=await db.event_delegate_counters.find_one_and_update({"_id":event["id"]},{"$inc":{"sequence":1}},upsert=True,return_document=ReturnDocument.AFTER)
+    return prefix+"-"+str(counter["sequence"]).zfill(digits)
+
+@api_router.get("/admin/events/{event_id}/delegates/{reg_id}")
+async def get_delegate_profile(event_id:str,reg_id:str,admin=Depends(get_current_admin)):
+    event=await require_event_access(admin,event_id,"registrations")
+    reg=await db.event_registrations.find_one({"event_id":event_id,"id":reg_id},{"_id":0,"public_registration_key":0})
+    if not reg:
+        raise HTTPException(404,"Delegate not found")
+    payment_fields={"_id":0,"id":1,"amount":1,"currency":1,"status":1,"payment_method":1,"created_at":1,"utr_number":1,"razorpay_payment_id":1}
+    payments=await db.payments.find({"event_registration_id":reg_id},payment_fields).sort("created_at",-1).limit(200).to_list(200)
+    certificates=await db.certificate_records.find({"event_id":event_id,"registration_id":reg_id},{"_id":0,"cert_id":1,"type":1,"issued_date":1}).sort("issued_date",-1).limit(100).to_list(100)
+    communications=await db.event_delegate_activity.find({"event_id":event_id,"registration_id":reg_id},{"_id":0,"action":1,"channel":1,"status":1,"actor":1,"created_at":1}).sort("created_at",-1).limit(100).to_list(100)
+    plan=resolve_membership_plan(reg.get("member_category"),await membership_catalogue_all()) if reg.get("member_category") else None
+    group=await db.event_delegate_groups.find_one({"event_id":event_id,"registration_ids":reg_id},{"_id":0,"id":1,"name":1})
+    return {"group":group,"event":{"id":event_id,"title":event.get("title"),"date":event.get("date"),"venue":event.get("venue")},"registration":reg,"payments":payments,"certificates":certificates,"communications":communications,"member_plan_label":(plan or {}).get("label") or reg.get("member_category",""),"can_assign_id":admin.get("role")!="conference_staff"}
+
+@api_router.post("/admin/events/{event_id}/delegates/{reg_id}/assign-id")
+async def assign_legacy_delegate_id(event_id:str,reg_id:str,admin=Depends(get_current_admin)):
+    event=await require_event_access(admin,event_id,"registrations")
+    reg=await db.event_registrations.find_one({"event_id":event_id,"id":reg_id},{"_id":0,"delegate_id":1})
+    if not reg:
+        raise HTTPException(404,"Delegate not found")
+    if reg.get("delegate_id"):
+        return {"delegate_id":reg["delegate_id"]}
+    new_id=await allocate_delegate_id(event)
+    updated=await db.event_registrations.find_one_and_update({"event_id":event_id,"id":reg_id,"$or":[{"delegate_id":None},{"delegate_id":""}]},{"$set":{"delegate_id":new_id}},return_document=ReturnDocument.AFTER,projection={"_id":0,"delegate_id":1})
+    if not updated:
+        updated=await db.event_registrations.find_one({"event_id":event_id,"id":reg_id},{"_id":0,"delegate_id":1})
+    if not updated:
+        raise HTTPException(404,"Delegate not found")
+    return updated
 
 @api_router.get("/admin/events/{event_id}/registrations")
 async def admin_get_event_registrations(event_id: str, admin=Depends(get_current_admin)):
     await require_event_access(admin,event_id,"registrations")
     regs = await db.event_registrations.find({"event_id": event_id}, {"_id": 0}).sort("created_at", -1).to_list(5000)
+    plans=await membership_catalogue_all()
+    for reg in regs:
+        plan=resolve_membership_plan(reg.get("member_category"),plans)
+        if plan:
+            reg["member_plan_key"]=plan["key"]
+            reg["member_plan_label"]=plan.get("label") or plan["key"]
     return regs
 
 
@@ -2870,7 +3435,7 @@ async def admin_export_event_registrations(event_id: str, admin=Depends(get_curr
         "Wants Membership", "Membership Type", "Membership Fee",
         "Reg Fee", "Accom Fee", "Total Amount",
         "Payment Status", "Payment Mode",
-        "Assigned Room", "Assigned Location", "Notified", "Registered On"
+        "Assigned Room", "Assigned Location", "Notified", "Registered On", "Delegate ID", "Currency"
     ]
     header_fill = openpyxl.styles.PatternFill(start_color="0C3C60", end_color="0C3C60", fill_type="solid")
     header_font = openpyxl.styles.Font(bold=True, color="FFFFFF", size=11)
@@ -2922,6 +3487,8 @@ async def admin_export_event_registrations(event_id: str, admin=Depends(get_curr
         ws.cell(row=row, column=38, value=r.get("assigned_location", ""))
         ws.cell(row=row, column=39, value="Yes" if r.get("accommodation_notified") else "No")
         ws.cell(row=row, column=40, value=r.get("created_at", ""))
+        ws.cell(row=row, column=41, value=r.get("delegate_id") or "")
+        ws.cell(row=row, column=42, value=r.get("currency") or ("USD" if r.get("registration_category")=="international" else "INR"))
 
     for col in ws.columns:
         max_len = max(len(str(cell.value or "")) for cell in col)
@@ -2937,7 +3504,12 @@ async def admin_export_event_registrations(event_id: str, admin=Depends(get_curr
 
 @api_router.put("/admin/event-registrations/{reg_id}/payment")
 async def admin_update_registration_payment(reg_id: str, data: dict, admin=Depends(get_current_admin)):
+    reg=await db.event_registrations.find_one({"id":reg_id},{"_id":0,"event_id":1,"payment_status":1})
+    if not reg:raise HTTPException(404,"Registration not found")
+    await require_event_access(admin,reg["event_id"],"registrations")
     status = data.get("payment_status", "paid")
+    if reg.get("payment_status")=="complimentary" or status=="complimentary":
+        raise HTTPException(400,"Complimentary registrations require a dedicated waiver workflow")
     await db.event_registrations.update_one({"id": reg_id}, {"$set": {"payment_status": status}})
     return {"message": "Payment status updated"}
 
@@ -2971,6 +3543,11 @@ async def admin_update_registration(reg_id: str, data: dict, admin=Depends(get_c
     reg = await db.event_registrations.find_one({"id": reg_id}, {"_id": 0})
     if not reg:
         raise HTTPException(status_code=404, detail="Registration not found")
+    await require_event_access(admin,reg["event_id"],"registrations")
+    if reg.get("payment_status")=="complimentary":
+        raise HTTPException(400,"Edit complimentary delegates through a future dedicated waiver workflow")
+    if data.get("payment_status")=="complimentary":
+        raise HTTPException(400,"Use the dedicated complimentary registration workflow")
     allowed = ["name", "email", "phone", "qualification", "organization", "state",
                "is_member", "member_id", "member_category", "registration_category",
                "address_line1", "address_line2", "district", "address_state", "country", "pincode",
@@ -2993,7 +3570,12 @@ async def admin_update_registration(reg_id: str, data: dict, admin=Depends(get_c
                 val = bool(val)
             update[f] = val
     if update:
-        await db.event_registrations.update_one({"id": reg_id}, {"$set": update})
+        async with capacity_guard(reg["event_id"]):
+            latest=await db.event_registrations.find_one({"id":reg_id},{"_id":0})
+            if not latest: raise HTTPException(404,"Registration not found")
+            if latest.get("payment_status")=="complimentary": raise HTTPException(409,"Use dedicated waiver workflow")
+            await enforce_capacity_buckets(reg["event_id"],{**latest,**update},reg_id,latest)
+            await db.event_registrations.update_one({"id": reg_id}, {"$set": update})
     return {"message": "Registration updated"}
 
 
@@ -3002,13 +3584,16 @@ async def admin_delete_registration(reg_id: str, admin=Depends(get_current_admin
     reg = await db.event_registrations.find_one({"id": reg_id}, {"_id": 0})
     if not reg:
         raise HTTPException(status_code=404, detail="Registration not found")
+    await require_event_access(admin,reg["event_id"],"registrations")
+    if reg.get("coupon_code") or reg.get("payment_status")=="complimentary" or await db.event_delegate_groups.find_one({"event_id":reg["event_id"],"registration_ids":reg_id}):
+        raise HTTPException(409,"Linked offer or group registrations cannot be deleted through this action")
     await db.event_registrations.delete_one({"id": reg_id})
     return {"message": "Registration deleted"}
 
 
 @api_router.post("/admin/events/{event_id}/register-manual")
 async def admin_manual_registration(event_id: str, data: dict, admin=Depends(get_current_admin)):
-    await require_event_access(admin,event_id)
+    await require_event_access(admin,event_id,"registrations")
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
@@ -3048,7 +3633,9 @@ async def admin_manual_registration(event_id: str, data: dict, admin=Depends(get
         payment_status=data.get("payment_status", "pending"),
         payment_mode=data.get("payment_mode", "manual"),
     )
-    await db.event_registrations.insert_one(reg.model_dump())
+    reg.delegate_id=await allocate_delegate_id(event)
+    reg.currency="USD" if reg.registration_category=="international" else "INR"
+    await capacity_insert(event_id, reg.model_dump())
     result = reg.model_dump()
     result.pop("_id", None)
     return {"message": "Registration created", "registration": result}
@@ -3176,7 +3763,7 @@ async def admin_send_accommodation_details(reg_id: str, data: dict, admin=Depend
     reg = await db.event_registrations.find_one({"id": reg_id}, {"_id": 0})
     if not reg:
         raise HTTPException(status_code=404, detail="Registration not found")
-    event = await db.events.find_one({"id": reg["event_id"]}, {"_id": 0})
+    event = await require_event_access(admin,reg["event_id"],"registrations")
     channel = data.get("channel", "email")
 
     if channel == "email":
@@ -3219,6 +3806,7 @@ async def admin_send_accommodation_details(reg_id: str, data: dict, admin=Depend
                 server.send_message(msg)
                 server.quit()
                 await db.event_registrations.update_one({"id": reg_id}, {"$set": {"accommodation_notified": True}})
+                await db.event_delegate_activity.insert_one({"event_id":reg["event_id"],"registration_id":reg_id,"action":"Accommodation details","channel":"email","status":"sent","actor":admin.get("username"),"created_at":now_iso()})
                 return {"message": f"Email sent to {reg.get('email', '')}"}
             except Exception as e:
                 raise HTTPException(status_code=500, detail=f"Email failed: {str(e)}")
@@ -3238,6 +3826,7 @@ async def admin_send_accommodation_details(reg_id: str, data: dict, admin=Depend
         if not phone.startswith("91"):
             phone = "91" + phone
         wa_url = f"https://wa.me/{phone}?text={text}"
+        await db.event_delegate_activity.insert_one({"event_id":reg["event_id"],"registration_id":reg_id,"action":"Accommodation details","channel":"whatsapp","status":"link_generated","actor":admin.get("username"),"created_at":now_iso()})
         return {"message": "WhatsApp link generated", "whatsapp_url": wa_url}
 
     return {"message": "Invalid channel"}
@@ -3507,9 +4096,30 @@ async def validate_membership_payment(member_id, membership_type, currency, amou
     return expected
 
 
+async def validate_event_payment(registration_id,email,currency,amount,access_token):
+    if not registration_id:
+        raise HTTPException(400,"Save your event registration before paying")
+    registration=await db.event_registrations.find_one({"id":registration_id},{"_id":0})
+    if not registration or str(registration.get("email") or "").strip().lower()!=str(email or "").strip().lower():
+        raise HTTPException(404,"Registration not found")
+    await require_event_token(access_token,registration["event_id"],"payment",registration_id)
+    if registration.get("payment_status") in ("paid","verification_pending","refunded","complimentary"):
+        raise HTTPException(409,"Registration payment is already processed or awaiting verification")
+    expected_currency=registration.get("currency") or ("USD" if registration.get("registration_category")=="international" else "INR")
+    expected=event_fee_value(registration.get("total_amount",0))
+    if currency!=expected_currency or expected<=0 or event_fee_value(amount)!=expected:
+        raise HTTPException(400,"Amount or currency does not match the saved registration")
+    return expected
+
 @api_router.post("/payments/create-order")
 async def create_payment_order(data: PaymentOrder):
-    if data.purpose == "membership" and not data.event_registration_id:
+    if data.event_registration_id or data.purpose=="event_registration":
+        if data.purpose!="event_registration":
+            raise HTTPException(400,"Invalid event payment purpose")
+        data.amount=await validate_event_payment(data.event_registration_id,data.member_email,data.currency,data.amount,data.event_access_token)
+        # Event payment must never update an unrelated membership record.
+        data.member_id=""
+    elif data.purpose == "membership":
         data.amount = await validate_membership_payment(data.member_id, data.membership_type, data.currency, data.amount)
     payment = Payment(
         member_id=data.member_id,
@@ -3624,6 +4234,14 @@ async def submit_utr_payment(data: dict):
     if not utr:
         raise HTTPException(status_code=400, detail="UTR number is required")
 
+    if data.get("event_registration_id") or purpose=="event_registration":
+        if purpose!="event_registration" or not data.get("event_registration_id"):
+            raise HTTPException(400,"Invalid event payment purpose")
+        reg=await db.event_registrations.find_one({"id":data["event_registration_id"]},{"_id":0,"event_id":1,"email":1})
+        if not reg or str(reg.get("email") or "").strip().lower()!=str(data.get("email") or "").strip().lower():
+            raise HTTPException(404,"Registration not found")
+        await require_event_token(data.get("event_access_token"),reg["event_id"],"payment",data["event_registration_id"])
+        data["member_id"]=""
     # Check for duplicate UTR
     existing = await db.payments.find_one({"utr_number": utr}, {"_id": 0})
     if existing:
@@ -3637,7 +4255,12 @@ async def submit_utr_payment(data: dict):
         raise HTTPException(400, "Invalid manual payment method")
     if data.get("currency", "INR") != "INR":
         raise HTTPException(400, "UPI and domestic bank transfer require INR")
-    if purpose == "membership" and not data.get("event_registration_id"):
+    if data.get("event_registration_id") or purpose=="event_registration":
+        if purpose!="event_registration":
+            raise HTTPException(400,"Invalid event payment purpose")
+        amount=await validate_event_payment(data.get("event_registration_id"),data.get("email"),"INR",amount,data.get("event_access_token"))
+        data["member_id"]=""
+    elif purpose == "membership":
         amount = await validate_membership_payment(data.get("member_id"), data.get("membership_type"), "INR", amount)
 
     payment = Payment(
@@ -4746,7 +5369,7 @@ async def export_members_excel(status: Optional[str] = None, membership_type: Op
     if status:
         query["status"] = status
     if membership_type:
-        query["membership_type"] = membership_type
+        query["membership_type"] = await membership_filter_value(membership_type)
     members = await db.members.find(query, {"_id": 0}).sort("created_at", -1).to_list(5000)
 
     wb = openpyxl.Workbook()
@@ -4792,7 +5415,7 @@ async def export_members_pdf(status: Optional[str] = None, membership_type: Opti
     if status:
         query["status"] = status
     if membership_type:
-        query["membership_type"] = membership_type
+        query["membership_type"] = await membership_filter_value(membership_type)
     members = await db.members.find(query, {"_id": 0}).sort("created_at", -1).to_list(5000)
 
     buf = io.BytesIO()
@@ -5426,6 +6049,8 @@ async def admin_get_membership_plans(admin=Depends(get_current_admin)):
 
 @api_router.post("/admin/membership-plans")
 async def admin_create_membership_plan(data: dict, admin=Depends(get_current_admin)):
+    if data.get("form_profile") not in (None,"standard","farmer"):
+        raise HTTPException(400,"Invalid membership form profile")
     plan = {
         "id": str(uuid.uuid4()),
         "key": data.get("key", "").lower().replace(" ", "_"),
@@ -5435,6 +6060,7 @@ async def admin_create_membership_plan(data: dict, admin=Depends(get_current_adm
         "enabled": data.get("enabled", True),
         "description": data.get("description", ""),
         "validity_months": int(data.get("validity_months", 0)),
+        "form_profile": data.get("form_profile") or ("farmer" if data.get("key","").lower().replace(" ","_")=="farmer" else "standard"),
         "created_at": now_iso(),
     }
     await db.membership_plans.insert_one(plan)
@@ -5444,7 +6070,9 @@ async def admin_create_membership_plan(data: dict, admin=Depends(get_current_adm
 
 @api_router.put("/admin/membership-plans/{plan_id}")
 async def admin_update_membership_plan(plan_id: str, data: dict, admin=Depends(get_current_admin)):
-    update = {k: v for k, v in data.items() if k in ("key", "label", "fee_inr", "fee_usd", "enabled", "description", "validity_months")}
+    if "form_profile" in data and data["form_profile"] not in ("standard","farmer"):
+        raise HTTPException(400,"Invalid membership form profile")
+    update = {k: v for k, v in data.items() if k in ("key", "label", "fee_inr", "fee_usd", "enabled", "description", "validity_months","form_profile")}
     if "fee_inr" in update:
         update["fee_inr"] = float(update["fee_inr"])
     if "fee_usd" in update:
@@ -5485,21 +6113,42 @@ DEFAULT_ID_PREFIXES = {
 }
 
 
+async def membership_prefix_resolution(membership_type,plans=None,configs=None):
+    if plans is None: plans=await membership_catalogue_all()
+    if configs is None: configs=await db.membership_id_config.find({},{"_id":0}).to_list(None)
+    plan=resolve_membership_plan(membership_type,plans)
+    key=(plan or {}).get("key",membership_type)
+    family=membership_key_family(key) or membership_key_family((plan or {}).get("label"))
+    matching=[]
+    for c in configs:
+        raw=c.get("type")
+        if not raw or not c.get("prefix"): continue
+        resolved=resolve_membership_plan(raw,plans)
+        if raw==key or (plan and resolved and resolved.get("key")==key):
+            matching.append(c)
+    # Legacy-only categories retain exact stored configuration; do not guess across ambiguous plans.
+    values=sorted({c["prefix"] for c in matching})
+    preferred=next((c for c in matching if c["type"]==key),None) or (matching[0] if matching else None)
+    fallback=DEFAULT_ID_PREFIXES.get(key,DEFAULT_ID_PREFIXES.get(family,"MEM"))
+    return {"type":key,"label":(plan or {}).get("label") or key,"prefix":preferred["prefix"] if preferred else fallback,
+            "is_default":not bool(preferred),"student_format":membership_student_format(key,plan),
+            "source_type":preferred["type"] if preferred else key,"conflict":len(values)>1,
+            "conflicting_prefixes":values if len(values)>1 else [],"matching_types":list(dict.fromkeys(c["type"] for c in matching))}
+
 async def get_membership_prefix(membership_type: str) -> str:
-    """Get the configured prefix for a membership type from DB, fallback to defaults"""
-    config = await db.membership_id_config.find_one({"type": membership_type}, {"_id": 0})
-    if config and config.get("prefix"):
-        return config["prefix"]
-    return DEFAULT_ID_PREFIXES.get(membership_type, "MEM")
+    resolved=await membership_prefix_resolution(membership_type)
+    if resolved["conflict"]:
+        raise HTTPException(409,"Conflicting membership prefixes; review Membership ID Prefix settings before issuing an ID")
+    return resolved["prefix"]
 
 
 async def generate_membership_id(membership_type: str) -> str:
     """Generate next membership ID using configured prefix — continuous serial across ALL members (not just approved)"""
     prefix = await get_membership_prefix(membership_type)
-    is_student = membership_type.lower() in ("student", "students_membership")
+    is_student = membership_student_format(membership_type,resolve_membership_plan(membership_type,await membership_catalogue_all()))
     # Search ALL members with this prefix (any status) to avoid gaps/collisions
     all_members = await db.members.find(
-        {"membership_id": {"$regex": f"^{prefix}/"}},
+        {"membership_id": {"$regex": f"^{re.escape(prefix)}/"}},
         {"_id": 0, "membership_id": 1}
     ).to_list(None)
     max_serial = 0
@@ -5588,55 +6237,41 @@ async def admin_search_members(q: str = "", admin=Depends(get_current_admin)):
 
 @api_router.get("/admin/membership-id-config")
 async def admin_get_membership_id_config(admin=Depends(get_current_admin)):
-    configs = await db.membership_id_config.find({}, {"_id": 0}).to_list(None)
-    existing_types = {c["type"] for c in configs}
-    for mtype, prefix in DEFAULT_ID_PREFIXES.items():
-        # Skip "student" if "students_membership" already exists
-        if mtype == "student" and "students_membership" in existing_types:
-            continue
-        if mtype not in existing_types:
-            configs.append({"type": mtype, "prefix": prefix, "is_default": True})
-        else:
-            for c in configs:
-                if c["type"] == mtype:
-                    c["is_default"] = False
-    plan_keys = await db.membership_plans.distinct("key")
-    configured = {c["type"] for c in configs}
-    for key in plan_keys:
-        if key and key not in configured:
-            configs.append({"type": key, "prefix": DEFAULT_ID_PREFIXES.get(key, "MEM"), "is_default": True})
-    # Add sample next ID — student types include year + 6 digits
-    for c in configs:
-        is_stud = c["type"] in ("student", "students_membership")
-        if is_stud:
-            c["sample_id"] = f"{c['prefix']}/IDSEA/{datetime.now().year}/000001"
-        else:
-            c["sample_id"] = f"{c['prefix']}/IDSEA/0001"
-    # Sort and deduplicate
-    seen = set()
-    deduped = []
-    for c in sorted(configs, key=lambda c: list(DEFAULT_ID_PREFIXES.keys()).index(c["type"]) if c["type"] in DEFAULT_ID_PREFIXES else 99):
-        if c["type"] not in seen:
-            seen.add(c["type"])
-            deduped.append(c)
-    return deduped
-
+    check_permission(admin,"members")
+    plans=await membership_catalogue_all()
+    configs=await db.membership_id_config.find({},{"_id":0}).to_list(None)
+    rows=[]
+    seen=set()
+    for plan in plans:
+        key=plan.get("key")
+        if not key or key in seen: continue
+        seen.add(key)
+        row=await membership_prefix_resolution(key,plans,configs)
+        prefix=row["prefix"]
+        row["sample_id"]=f"{prefix}/IDSEA/{datetime.now().year}/000001" if row["student_format"] else f"{prefix}/IDSEA/0001"
+        rows.append(row)
+    return rows
 
 @api_router.put("/admin/membership-id-config/{membership_type}")
 async def admin_update_membership_id_prefix(membership_type: str, data: dict, admin=Depends(get_current_admin)):
-    prefix = data.get("prefix", "").strip().upper()
-    if not prefix:
-        raise HTTPException(status_code=400, detail="Prefix cannot be empty")
-    if "/" in prefix or " " in prefix:
-        raise HTTPException(status_code=400, detail="Prefix cannot contain / or spaces")
-    await db.membership_id_config.update_one(
-        {"type": membership_type},
-        {"$set": {"type": membership_type, "prefix": prefix, "updated_at": now_iso(), "updated_by": admin["email"]}},
-        upsert=True
-    )
-    is_stud = membership_type in ("student", "students_membership")
-    sample = f"{prefix}/IDSEA/{datetime.now().year}/000001" if is_stud else f"{prefix}/IDSEA/0001"
-    return {"message": f"Prefix for '{membership_type}' updated to '{prefix}'", "sample_id": sample}
+    check_permission(admin,"members")
+    prefix=str(data.get("prefix") or "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{1,24}",prefix):
+        raise HTTPException(400,"Prefix must contain 1–24 letters or digits")
+    plans=await membership_catalogue_all()
+    plan=resolve_membership_plan(membership_type,plans)
+    if not plan: raise HTTPException(404,"Membership plan not found or ambiguous")
+    resolved=await membership_prefix_resolution(plan["key"],plans)
+    if resolved["conflict"]:
+        raise HTTPException(409,"Conflicting historical prefix settings must be reviewed before editing")
+    # Update the existing configuration(s), not a duplicate plan-key record.
+    types=resolved["matching_types"]
+    if types:
+        await db.membership_id_config.update_many({"type":{"$in":types}},{"$set":{"prefix":prefix,"updated_at":now_iso(),"updated_by":admin["email"]}})
+    else:
+        await db.membership_id_config.update_one({"type":resolved["source_type"]},{"$set":{"prefix":prefix,"updated_at":now_iso(),"updated_by":admin["email"]}},upsert=True)
+    sample=f"{prefix}/IDSEA/{datetime.now().year}/000001" if resolved["student_format"] else f"{prefix}/IDSEA/0001"
+    return {"message":"Membership prefix updated; existing membership IDs unchanged","sample_id":sample}
 
 
 # Public PDF upload for registration documents
@@ -6908,17 +7543,8 @@ async def startup_event():
     asyncio.create_task(student_expiry_checker())
     logging.info("Student membership expiry checker started")
 
-    # Seed default membership ID prefixes if missing
-    for mtype, prefix in DEFAULT_ID_PREFIXES.items():
-        # Skip "student" if "students_membership" exists (avoid duplicates)
-        if mtype == "student":
-            existing_alt = await db.membership_id_config.find_one({"type": "students_membership"})
-            if existing_alt:
-                continue
-        existing = await db.membership_id_config.find_one({"type": mtype})
-        if not existing:
-            await db.membership_id_config.insert_one({"type": mtype, "prefix": prefix})
-            logging.info(f"Seeded membership ID prefix: {mtype} = {prefix}")
+    # Defaults are resolved at read time; do not re-create legacy alias rows on startup.
+    # Existing configured prefixes are retained, including historical student sequences.
 
     if not await db.admins.find_one({"email": "admin@idsea.org"}):
         await db.admins.insert_one(AdminUser(
@@ -7149,6 +7775,303 @@ async def public_get_archive(slug_or_id: str):
     if not a: raise HTTPException(404, "Archive not found")
     return a
 
+
+
+
+
+# =================== CONFERENCE360 OPERATIONS ===================
+# Capacity counts saved delegate registrations (including unpaid and waived).
+# A separate durable Mongo lock serializes capacity changes and registration inserts
+# across workers. A crash leaves a fail-closed lock; never expire it during a write.
+from contextlib import asynccontextmanager
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+@asynccontextmanager
+async def capacity_guard(event_id):
+    owner = str(uuid.uuid4())
+    for attempt in range(20):
+        try:
+            await db.event_capacity_locks.insert_one({"_id":event_id,"owner":owner,"created_at":now_iso()})
+            break
+        except DuplicateKeyError:
+            await asyncio.sleep(0.1)
+    else:
+        raise HTTPException(503,"Registration capacity is busy. Please try again or contact IDSEA.")
+    try:
+        yield
+    finally:
+        await db.event_capacity_locks.delete_one({"_id":event_id,"owner":owner})
+
+async def capacity_snapshot(event_id):
+    config = await db.event_capacity.find_one({"_id":event_id}) or {}
+    limit = config.get("limit",0)
+    count = await db.event_registrations.count_documents({"event_id":event_id})
+    return {"limit":limit,"used":count,"available":max(0,limit-count) if limit else None,
+            "full":bool(limit and count>=limit),"waitlist_enabled":bool(config.get("waitlist_enabled",False))}
+
+def capacity_bucket_query(event_id, kind, key):
+    q={"event_id":event_id}
+    if kind=="category_limits":
+        q["registration_category"]=key
+    else:
+        q.update({"registration_category":"member","member_category":key})
+    return q
+
+async def enforce_capacity_buckets(event_id, document, exclude_id=None, previous=None):
+    config=await db.event_capacity.find_one({"_id":event_id}) or {}
+    for kind,key in (("category_limits",document.get("registration_category")),
+                     ("member_plan_limits",document.get("member_category") if document.get("registration_category")=="member" else None)):
+        if not key:
+            continue
+        if previous is not None:
+            old_key=previous.get("registration_category") if kind=="category_limits" else (previous.get("member_category") if previous.get("registration_category")=="member" else None)
+            if old_key==key:
+                continue
+        limit=(config.get(kind) or {}).get(key,0)
+        if limit:
+            q=capacity_bucket_query(event_id,kind,key)
+            if exclude_id: q["id"]={"$ne":exclude_id}
+            if await db.event_registrations.count_documents(q)>=limit:
+                raise HTTPException(409,"Selected registration category or membership plan is at capacity. Contact IDSEA or choose another eligible category.")
+
+async def capacity_options(event):
+    categories=(event.get("registration_master") or {}).get("categories") or {}
+    keys=set(REGISTRATION_CATEGORY_KEYS)|set(categories)
+    plans=await public_get_membership_plans()
+    return {"category_limits":{k:(categories.get(k) or {}).get("label") or k.replace("_"," ").title() for k in sorted(keys)},
+            "member_plan_limits":{p["key"]:p.get("label") or p["key"] for p in plans if p.get("key")}}
+
+async def capacity_insert(event_id, document):
+    async with capacity_guard(event_id):
+        info = await capacity_snapshot(event_id)
+        if info["full"]:
+            raise HTTPException(409,"Event capacity reached. Join the waiting list if enabled.")
+        await enforce_capacity_buckets(event_id,document)
+        await db.event_registrations.insert_one(document)
+
+async def require_conference_manager(admin,event_id):
+    event = await require_event_access(admin,event_id,"registrations")
+    if admin.get("role")=="conference_staff":
+        raise HTTPException(403,"Conference manager access required")
+    return event
+
+@api_router.get("/admin/events/{event_id}/capacity")
+async def admin_event_capacity(event_id:str,admin=Depends(get_current_admin)):
+    event=await require_conference_manager(admin,event_id)
+    config=await db.event_capacity.find_one({"_id":event_id}) or {}
+    queue=await db.event_waitlist.find({"event_id":event_id},{"_id":0,"email_key":0}).sort("created_at",1).limit(500).to_list(500)
+    return {"capacity":await capacity_snapshot(event_id),"waitlist":queue,"quota_options":await capacity_options(event),
+            "category_limits":config.get("category_limits",{}),"member_plan_limits":config.get("member_plan_limits",{}),
+            "waitlist_total":await db.event_waitlist.count_documents({"event_id":event_id})}
+
+@api_router.put("/admin/events/{event_id}/capacity")
+async def admin_save_event_capacity(event_id:str,data:dict,admin=Depends(get_current_admin)):
+    event=await require_conference_manager(admin,event_id)
+    limit=data.get("limit")
+    enabled=data.get("waitlist_enabled",False)
+    if type(limit) is not int or not 0<=limit<=100000 or type(enabled) is not bool or (enabled and not limit):
+        raise HTTPException(400,"Use a whole-number capacity; 0 means unlimited. Waiting list requires a limit.")
+    options=await capacity_options(event)
+    quotas={}
+    for kind in ("category_limits","member_plan_limits"):
+        values=data.get(kind,{})
+        if not isinstance(values,dict) or any(k not in options[kind] or type(v) is not int or not 0<=v<=100000 for k,v in values.items()):
+            raise HTTPException(400,"Invalid category or membership plan quota")
+        quotas[kind]={k:v for k,v in values.items() if v}
+    async with capacity_guard(event_id):
+        used=await db.event_registrations.count_documents({"event_id":event_id})
+        if limit and limit<used:
+            raise HTTPException(400,"Capacity cannot be less than saved registrations")
+        for kind,values in quotas.items():
+            for key,value in values.items():
+                if await db.event_registrations.count_documents(capacity_bucket_query(event_id,kind,key))>value:
+                    raise HTTPException(400,"Quota cannot be below existing registrations: "+key)
+        await db.event_capacity.update_one({"_id":event_id},{"$set":{"limit":limit,"waitlist_enabled":enabled,**quotas,"updated_by":admin.get("username"),"updated_at":now_iso()}},upsert=True)
+    return await capacity_snapshot(event_id)
+
+@api_router.post("/public/events/{event_id}/waiting-list")
+async def public_event_waitlist(event_id:str,data:dict):
+    event=await db.events.find_one({"id":event_id},{"_id":0})
+    if not event or not event_registration_open(event):
+        raise HTTPException(400,"Registration is not open")
+    name=str(data.get("name") or "").strip()
+    email=str(data.get("email") or "").strip().lower()
+    phone=str(data.get("phone") or "").strip()
+    if not name or len(name)>150 or len(email)>254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email) or not re.fullmatch(r"[+0-9 ()-]{7,25}",phone):
+        raise HTTPException(400,"Enter your name, valid email and phone")
+    await require_event_token(data.get("waitlist_token"),event_id,"waitlist",event_token_hash(event_id+"\n"+email))
+    async with capacity_guard(event_id):
+        info=await capacity_snapshot(event_id)
+        if not info["full"] or not info["waitlist_enabled"]:
+            raise HTTPException(409,"Waiting list is not currently available. Refresh registration.")
+        key=event_token_hash(event_id+"\n"+email)
+        # Same response for existing registrations and repeated waiting-list requests.
+        if await db.event_registrations.find_one({"event_id":event_id,"email":{"$regex":"^"+re.escape(email)+"$","$options":"i"}},{"_id":1}):
+            return {"message":"Request received. If eligible, IDSEA may contact you. No seat or payment is confirmed."}
+        if await db.event_waitlist.count_documents({"event_id":event_id})>=5000:
+            raise HTTPException(503,"Waiting list unavailable; contact IDSEA")
+        await db.event_waitlist.update_one({"_id":key},{"$setOnInsert":{"id":str(uuid.uuid4()),"event_id":event_id,"name":name,"email":email,"phone":phone,"status":"waiting","created_at":now_iso()}},upsert=True)
+    return {"message":"Request received. If eligible, IDSEA may contact you. No seat or payment is confirmed."}
+
+@api_router.put("/admin/events/{event_id}/waiting-list/{entry_id}")
+async def admin_event_waitlist_status(event_id:str,entry_id:str,data:dict,admin=Depends(get_current_admin)):
+    await require_conference_manager(admin,event_id)
+    status=data.get("status")
+    if status not in ("waiting","contacted","closed"):
+        raise HTTPException(400,"Unknown waiting-list status")
+    result=await db.event_waitlist.update_one({"event_id":event_id,"id":entry_id},{"$set":{"status":status,"updated_at":now_iso(),"updated_by":admin.get("username")}})
+    if not result.matched_count:
+        raise HTTPException(404,"Waiting-list entry not found")
+    return {"status":status}
+
+def reconciliation_minor(value):
+    try:
+        amount=Decimal(str(value))
+        if not amount.is_finite() or amount<0:
+            return None
+        return int((amount*100).quantize(Decimal("1"),rounding=ROUND_HALF_UP))
+    except (InvalidOperation,ValueError,TypeError,OverflowError):
+        return None
+
+@api_router.get("/admin/events/{event_id}/reconciliation")
+async def conference_reconciliation(event_id:str,admin=Depends(get_current_admin)):
+    await require_conference_manager(admin,event_id)
+    check_permission(admin,"payments")
+    rows=[]
+    registrations=await db.event_registrations.find({"event_id":event_id},{"_id":0,"id":1,"delegate_id":1,"name":1,"currency":1,"registration_category":1,"payment_status":1,"total_amount":1}).sort("id",1).limit(5001).to_list(5001)
+    if len(registrations)>5000:
+        raise HTTPException(413,"Report exceeds 5000 registrations; request a paginated export")
+    ids=[r["id"] for r in registrations]
+    payments=await db.payments.find({"event_registration_id":{"$in":ids}},{"_id":0,"id":1,"event_registration_id":1,"amount":1,"currency":1,"status":1,"refund_status":1,"utr_number":1,"razorpay_payment_id":1}).limit(20001).to_list(20001)
+    if len(payments)>20000:
+        raise HTTPException(413,"Report exceeds 20000 transactions")
+    grouped={}
+    refs={}
+    for p in payments:
+        grouped.setdefault(p["event_registration_id"],[]).append(p)
+        for field in ("utr_number","razorpay_payment_id"):
+            ref=str(p.get(field) or "").strip().casefold()
+            if ref and p.get("status") in ("paid","verification_pending"):
+                refs.setdefault((field,ref),set()).add(p["id"])
+    for r in registrations:
+        currency=r.get("currency") or ("USD" if r.get("registration_category")=="international" else "INR")
+        expected=reconciliation_minor(r.get("total_amount",0))
+        paid=0
+        flags=[]
+        transactions=grouped.get(r["id"],[])
+        for p in transactions:
+            if p.get("status") not in ("paid","verification_pending"):
+                continue
+            if any(len(refs.get((field,str(p.get(field) or "").strip().casefold()),set()))>1 for field in ("utr_number","razorpay_payment_id")):
+                flags.append("Duplicate reference within event")
+            if p.get("status")!="paid":
+                flags.append("Awaiting verification")
+                continue
+            if p.get("currency")!=currency:
+                flags.append("Currency mismatch")
+                continue
+            if p.get("refund_status"):
+                flags.append("Refund needs review")
+                continue
+            value=reconciliation_minor(p.get("amount"))
+            if value is None:
+                flags.append("Invalid amount")
+            else:
+                paid+=value
+        status=r.get("payment_status")
+        if currency not in ("INR","USD"): flags.append("Unsupported currency")
+        if expected is None: flags.append("Invalid registration amount")
+        elif paid>expected: flags.append("Overpayment")
+        elif paid<expected and (status=="paid" or paid>0): flags.append("Shortfall or missing transaction")
+        if status=="complimentary" and (paid or expected): flags.append("Waiver inconsistency")
+        if expected and paid==expected and status!="paid": flags.append("Registration status mismatch")
+        if status=="paid" and not any(p.get("status")=="paid" for p in transactions): flags.append("Paid status without paid record")
+        rows.append({"id":r["id"],"delegate_id":r.get("delegate_id"),"name":r.get("name"),"currency":currency,"expected":expected/100 if expected is not None else None,"recorded_paid":paid/100,"status":status,"flags":sorted(set(flags))})
+    return {"rows":rows,"flagged":sum(bool(r["flags"]) for r in rows),"total":len(rows),"note":"Internal linked records only. Not bank or gateway settlement verification. No records are changed."}
+
+@api_router.get("/admin/events/{event_id}/delegates/{reg_id}/payment-record/{payment_id}")
+async def conference_payment_record(event_id:str,reg_id:str,payment_id:str,admin=Depends(get_current_admin)):
+    event=await require_conference_manager(admin,event_id)
+    check_permission(admin,"payments")
+    reg=await db.event_registrations.find_one({"event_id":event_id,"id":reg_id},{"_id":0})
+    payment=await db.payments.find_one({"id":payment_id,"event_registration_id":reg_id,"status":"paid"},{"_id":0})
+    if not reg or not payment or payment.get("refund_status") or reconciliation_minor(payment.get("amount")) in (None,0):
+        raise HTTPException(404,"Eligible paid transaction not found")
+    if payment.get("currency") not in ("INR","USD"):
+        raise HTTPException(409,"Review currency before issuing a payment record")
+    buf=io.BytesIO()
+    doc=SimpleDocTemplate(buf,pagesize=A4)
+    styles=getSampleStyleSheet()
+    story=[Paragraph("IDSEA — Recorded Payment Acknowledgement",styles["Title"]),Spacer(1,12)]
+    def safe(v): return html_module.escape(str(v or "")[:500])
+    for label,value in [("Event",event.get("title")),("Delegate",reg.get("name")),("Delegate ID",reg.get("delegate_id") or reg_id),("Payment record",payment_id),("Recorded date",payment.get("created_at")),("Recorded amount",f'{payment["currency"]} {reconciliation_minor(payment["amount"])/100:,.2f}'),("Method",payment.get("payment_method")),("Reference",payment.get("razorpay_payment_id") or payment.get("utr_number") or payment_id)]:
+        story.append(Paragraph("<b>"+label+":</b> "+safe(value),styles["BodyText"]))
+        story.append(Spacer(1,8))
+    story.append(Paragraph("Acknowledges an internal paid transaction record only. Not a GST tax invoice or bank settlement confirmation. Reconciliation may still be required.",styles["BodyText"]))
+    doc.build(story)
+    buf.seek(0)
+    return StreamingResponse(buf,media_type="application/pdf",headers={"Content-Disposition":"attachment; filename=payment-acknowledgement.pdf","Cache-Control":"no-store"})
+
+
+
+@api_router.put("/admin/events/{event_id}/groups/{group_id}")
+async def admin_edit_delegate_group(event_id:str,group_id:str,data:dict,admin=Depends(get_current_admin)):
+    await require_conference_manager(admin,event_id)
+    name=str(data.get("name") or "").strip()
+    ids=data.get("registration_ids")
+    if not name or len(name)>150 or not isinstance(ids,list) or any(not isinstance(i,str) for i in ids) or not 2<=len(set(ids))<=50:
+        raise HTTPException(400,"Group name and 2–50 existing delegates required")
+    ids=list(dict.fromkeys(ids))
+    if await db.event_registrations.count_documents({"event_id":event_id,"id":{"$in":ids}})!=len(ids):
+        raise HTTPException(400,"All group members must belong to this event")
+    await db.event_delegate_groups.create_index([("event_id",1),("registration_ids",1)],unique=True,name="unique_event_group_members")
+    try:
+        result=await db.event_delegate_groups.update_one({"event_id":event_id,"id":group_id},{"$set":{"name":name,"registration_ids":ids,"updated_by":admin.get("username"),"updated_at":now_iso()}})
+    except DuplicateKeyError:
+        raise HTTPException(409,"One or more delegates already belong to another group")
+    if not result.matched_count:
+        raise HTTPException(404,"Group not found")
+    return {"message":"Group updated; individual payments unchanged"}
+
+@api_router.put("/admin/events/{event_id}/delegates/{reg_id}/waiver-reason")
+async def admin_edit_waiver_reason(event_id:str,reg_id:str,data:dict,admin=Depends(get_current_admin)):
+    await require_conference_manager(admin,event_id)
+    reason=str(data.get("reason") or "").strip()
+    if not reason or len(reason)>500: raise HTTPException(400,"Waiver reason is required (maximum 500 characters)")
+    query={"event_id":event_id,"id":reg_id,"payment_status":"complimentary"}
+    previous=await db.event_registrations.find_one(query,{"_id":0,"complimentary_reason":1})
+    if not previous: raise HTTPException(404,"Complimentary registration not found")
+    result=await db.event_registrations.update_one({**query,"complimentary_reason":previous.get("complimentary_reason")},{"$set":{"complimentary_reason":reason},"$push":{"waiver_reason_history":{"previous":previous.get("complimentary_reason"),"new":reason,"actor":admin.get("username"),"created_at":now_iso()}}})
+    if not result.matched_count: raise HTTPException(409,"Registration changed; reload before editing")
+    return {"message":"Reason updated. Payment and original approval unchanged"}
+
+@api_router.post("/admin/events/{event_id}/delegates/{reg_id}/message")
+async def admin_delegate_message(event_id:str,reg_id:str,data:dict,admin=Depends(get_current_admin)):
+    event=await require_conference_manager(admin,event_id)
+    channel=data.get("channel")
+    if channel not in ("email","whatsapp"): raise HTTPException(400,"Select a communication channel")
+    check_permission(admin,channel)
+    reg=await db.event_registrations.find_one({"event_id":event_id,"id":reg_id},{"_id":0,"name":1,"email":1,"phone":1})
+    if not reg: raise HTTPException(404,"Delegate not found")
+    message=str(data.get("message") or "").strip()
+    if not message or len(message)>2000: raise HTTPException(400,"Message must contain 1–2000 characters")
+    activity={"event_id":event_id,"registration_id":reg_id,"action":"Individual event message","channel":channel,"actor":admin.get("username"),"created_at":now_iso()}
+    if channel=="email":
+        email=str(reg.get("email") or "").strip()
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email): raise HTTPException(400,"Delegate email is invalid")
+        subject=("IDSEA event: "+str(event.get("title") or "Conference")).replace("\r"," ").replace("\n"," ")[:180]
+        await queue_email(email,reg.get("name",""),subject,"<p>"+html_module.escape(message).replace("\n","<br>")+"</p>",campaign_name="Conference360 individual")
+        activity["status"]="queued"
+        await db.event_delegate_activity.insert_one(activity)
+        return {"message":"Email queued. Check email queue for delivery status."}
+    from urllib.parse import quote
+    raw=str(reg.get("phone") or "").strip()
+    phone=re.sub(r"\D","",raw)
+    if len(phone)==10 and not raw.startswith("+"): phone="91"+phone
+    if not 8<=len(phone)<=15: raise HTTPException(400,"Delegate phone is invalid")
+    activity["status"]="link_generated"
+    await db.event_delegate_activity.insert_one(activity)
+    return {"message":"WhatsApp draft created. Delivery is not confirmed.","whatsapp_url":"https://wa.me/"+phone+"?text="+quote(message,safe="")}
 
 
 # Register API router LAST so all routes defined above are included.

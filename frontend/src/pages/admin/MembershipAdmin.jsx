@@ -8,7 +8,7 @@ export default function MembershipAdmin() {
   const [plans, setPlans] = useState([]);
   const [showModal, setShowModal] = useState(false);
   const [editPlan, setEditPlan] = useState(null);
-  const [form, setForm] = useState({ key: '', label: '', fee_inr: 0, fee_usd: 0, enabled: true, description: '', validity_months: 0 });
+  const [form, setForm] = useState({ key: '', label: '', fee_inr: 0, fee_usd: 0, enabled: true, description: '', validity_months: 0, form_profile:'standard' });
   const [idConfigs, setIdConfigs] = useState([]);
   const [editingPrefix, setEditingPrefix] = useState(null);
   const [prefixValue, setPrefixValue] = useState('');
@@ -54,7 +54,7 @@ export default function MembershipAdmin() {
 
   const openCreate = () => {
     setEditPlan(null);
-    setForm({ key: '', label: '', fee_inr: 0, fee_usd: 0, enabled: true, description: '', validity_months: 0 });
+    setForm({ key: '', label: '', fee_inr: 0, fee_usd: 0, enabled: true, description: '', validity_months: 0, form_profile:'standard' });
     setShowModal(true);
   };
 
@@ -68,6 +68,7 @@ export default function MembershipAdmin() {
       enabled: plan.enabled !== false,
       description: plan.description || '',
       validity_months: plan.validity_months || 0,
+      form_profile: plan.form_profile || (plan.key==='farmer'?'farmer':'standard'),
     });
     setShowModal(true);
   };
@@ -295,7 +296,7 @@ export default function MembershipAdmin() {
               padding: '14px 18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center'
             }}>
               <div style={{ flex: 1 }}>
-                <div style={{ fontFamily: 'Poppins', fontWeight: 600, fontSize: '14px', color: '#0c3c60', textTransform: 'capitalize' }}>{c.type}</div>
+                <div style={{ fontFamily: 'Poppins', fontWeight: 600, fontSize: '14px', color: '#0c3c60', textTransform: 'capitalize' }}>{c.label || c.type}</div>
                 {editingPrefix === c.type ? (
                   <div style={{ display: 'flex', gap: '6px', marginTop: '6px', alignItems: 'center' }}>
                     <input
@@ -305,12 +306,12 @@ export default function MembershipAdmin() {
                       data-testid={`prefix-input-${c.type}`}
                       autoFocus
                     />
-                    <span style={{ fontSize: '12px', color: '#6b7280', fontFamily: 'monospace' }}>/IDSEA/{['student','students_membership'].includes(c.type) ? `${new Date().getFullYear()}/000001` : '0001'}</span>
+                    <span style={{ fontSize: '12px', color: '#6b7280', fontFamily: 'monospace' }}>/IDSEA/{c.student_format ? `${new Date().getFullYear()}/000001` : '0001'}</span>
                     <button onClick={async () => {
                       if (!prefixValue) return;
                       setPrefixSaving(true);
                       try {
-                        await axios.put(`${API}/admin/membership-id-config/${c.type}`, { prefix: prefixValue }, { headers });
+                        await axios.put(`${API}/admin/membership-id-config/${encodeURIComponent(c.type)}`, { prefix: prefixValue }, { headers });
                         setToast(`Prefix updated to ${prefixValue}`);
                         setTimeout(() => setToast(''), 3000);
                         setEditingPrefix(null);
@@ -325,12 +326,13 @@ export default function MembershipAdmin() {
                 ) : (
                   <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px', fontFamily: 'monospace' }}>
                     Sample: <strong style={{ color: '#1e7a4d' }}>{c.sample_id}</strong>
+                    {c.conflict && <span style={{display:'block',color:'#b91c1c',fontFamily:'Inter, sans-serif'}}>Conflicting stored prefixes: {(c.conflicting_prefixes||[]).join(', ')}. Review before issuing new IDs.</span>}
                     {c.is_default && <span style={{ marginLeft: '8px', fontSize: '10px', color: '#94a3b8' }}>(default)</span>}
                   </div>
                 )}
               </div>
               {editingPrefix !== c.type && (
-                <button onClick={() => { setEditingPrefix(c.type); setPrefixValue(c.prefix); }}
+                <button disabled={c.conflict} onClick={() => { setEditingPrefix(c.type); setPrefixValue(c.prefix); }}
                   className="btn-secondary" style={{ fontSize: '12px', padding: '5px 12px', display: 'flex', alignItems: 'center', gap: '4px' }}
                   data-testid={`edit-prefix-${c.type}`}>
                   <Edit3 size={12} /> Change
@@ -380,7 +382,8 @@ export default function MembershipAdmin() {
                 <label className="form-label">Validity (months) <span style={{ fontSize: '11px', color: '#9ca3af', fontWeight: 400 }}>0 = Lifetime</span></label>
                 <input type="number" value={form.validity_months} onChange={e => setForm(f => ({ ...f, validity_months: parseInt(e.target.value) || 0 }))} className="form-input" placeholder="0 for lifetime, 12 for 1 year" data-testid="plan-validity" min="0" />
               </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', marginTop: '8px' }}>
+              <div className="form-group"><label className="form-label">Application form profile</label><select className="form-select" value={form.form_profile||'standard'} onChange={e=>setForm(f=>({...f,form_profile:e.target.value}))}><option value="standard">Standard membership</option><option value="farmer">Farmer / Farm membership</option></select></div>
+               <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', marginTop: '8px' }}>
                 <input type="checkbox" checked={form.enabled} onChange={e => setForm(f => ({ ...f, enabled: e.target.checked }))} />
                 <span className="form-label" style={{ margin: 0 }}>Enabled (visible to public)</span>
               </label>

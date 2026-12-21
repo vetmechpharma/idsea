@@ -16,6 +16,7 @@ const TYPE_COLORS = {
   international: { bg: '#faf5ff', border: '#c4b5fd', text: '#5b21b6', dot: '#7c3aed' },
   student: { bg: '#fdf2f8', border: '#f9a8d4', text: '#9d174d', dot: '#ec4899' },
   students_membership: { bg: '#fdf2f8', border: '#f9a8d4', text: '#9d174d', dot: '#ec4899' },
+  farmer: { bg: '#f0fdfa', border: '#99f6e4', text: '#115e59', dot: '#0f766e' },
 };
 
 const capitalize = (s) => {
@@ -34,18 +35,13 @@ export default function MembersPage() {
   const [pc, setPc] = useState(null);
   const [page, setPage] = useState(1);
   const [view, setView] = useState('grid');
-  const [allCounts, setAllCounts] = useState({ all: 0, academic: 0, entrepreneur: 0, corporate: 0, international: 0, student: 0, students_membership: 0 });
+  const [allCounts, setAllCounts] = useState(null);
 
   useEffect(() => {
     axios.get(`${API}/public/page-content/members`).then(r => setPc(r.data)).catch(() => setPc({}));
     axios.get(`${API}/public/membership-plans`).then(r => setPlans(r.data || [])).catch(() => {});
-    // Load counts from all members (no filter)
-    axios.get(`${API}/public/members`).then(r => {
-      const all = r.data || [];
-      const c = { all: all.length, academic: 0, entrepreneur: 0, corporate: 0, international: 0, student: 0, students_membership: 0 };
-      all.forEach(m => { if (m.membership_type) c[m.membership_type] = (c[m.membership_type] || 0) + 1; });
-      setAllCounts(c);
-    }).catch(() => {});
+    // Count all approved records on the server, independent of the directory result limit.
+    axios.get(`${API}/public/member-stats`, {params:{approved_only:true}}).then(r => setAllCounts(r.data)).catch(() => {});
   }, []);
 
   useEffect(() => { loadMembers(); }, [state, type]);
@@ -75,19 +71,11 @@ export default function MembersPage() {
   const totalPages = Math.ceil(members.length / PER_PAGE);
   const paginated = useMemo(() => members.slice((page - 1) * PER_PAGE, page * PER_PAGE), [members, page]);
 
-  const typeCounts = useMemo(() => ({
-    ...allCounts,
-    academic: allCounts.academic,
-    entrepreneur: allCounts.entrepreneur,
-    corporate: allCounts.corporate,
-    international: allCounts.international,
-    student: (allCounts.student || 0) + (allCounts.students_membership || 0),
-  }), [allCounts]);
-
-  const planChoices = new Map(plans.map(p => [p.key === 'students_membership' ? 'student' : p.key, { key: p.key === 'students_membership' ? 'student' : p.key, label: p.label || capitalize(p.key) }]));
-  Object.keys(allCounts).filter(k => k !== 'all' && allCounts[k] > 0).forEach(k => { const key = k === 'students_membership' ? 'student' : k; if (!planChoices.has(key)) planChoices.set(key, { key, label: capitalize(key.replace(/_/g, ' ')) }); });
+  const typeCounts = allCounts?.categories || {};
+  const planChoices = new Map(plans.filter(p=>p?.key&&p.enabled!==false).map(p => [p.key, {key:p.key,label:p.label||capitalize(p.key)}]));
+  const memberLabel = m => m.membership_plan_label || capitalize(m.membership_type);
   const fullName = (m) => m.prefix ? `${m.prefix} ${m.name}` : m.name;
-  const tc = (t) => TYPE_COLORS[t] || TYPE_COLORS.academic;
+  const tc = (m) => TYPE_COLORS[m.membership_plan_family || m.membership_type] || TYPE_COLORS.academic;
 
   return (
     <div style={{ background: '#f8fafc', minHeight: '100vh' }}>
@@ -149,7 +137,7 @@ export default function MembersPage() {
                   background: type === t.key ? '#0c3c60' : '#f1f5f9',
                   color: type === t.key ? 'white' : '#64748b',
                 }}>
-                {t.label} <span style={{ opacity: 0.7, marginLeft: '4px' }}>({typeCounts[t.key] || 0})</span>
+                {t.label} <span style={{ opacity: 0.7, marginLeft: '4px' }}>({allCounts ? (t.key==='all'?allCounts.total:(typeCounts[t.key]||0)) : '—'})</span>
               </button>
             ))}
           </div>
@@ -174,7 +162,7 @@ export default function MembersPage() {
           /* Grid View */
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '20px' }}>
             {paginated.map(member => {
-              const colors = tc(member.membership_type);
+              const colors = tc(member);
               return (
                 <div key={member.id} data-testid="member-card" style={{
                   background: 'white', borderRadius: '14px', overflow: 'hidden',
@@ -199,7 +187,7 @@ export default function MembersPage() {
                         <h3 style={{ fontFamily: 'Poppins, sans-serif', fontSize: '15px', fontWeight: 700, color: '#111827', margin: '0 0 6px', lineHeight: 1.3 }}>{fullName(member)}</h3>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '3px 10px', borderRadius: '6px', fontSize: '11px', fontWeight: 700, fontFamily: 'Poppins, sans-serif', background: colors.bg, color: colors.text, border: `1px solid ${colors.border}` }}>
                           <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: colors.dot }} />
-                          {capitalize(member.membership_type)}
+                          {memberLabel(member)}
                         </span>
                       </div>
                     </div>
@@ -252,7 +240,7 @@ export default function MembersPage() {
               </thead>
               <tbody>
                 {paginated.map((member, idx) => {
-                  const colors = tc(member.membership_type);
+                  const colors = tc(member);
                   return (
                     <tr key={member.id} data-testid="member-row" style={{ borderBottom: '1px solid #f1f5f9', background: idx % 2 === 0 ? 'white' : '#fafbfc', transition: 'background 0.15s' }}
                       onMouseEnter={e => e.currentTarget.style.background = '#f0f9ff'}
@@ -272,7 +260,7 @@ export default function MembersPage() {
                       <td style={{ padding: '12px 16px' }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '3px 10px', borderRadius: '6px', fontSize: '11px', fontWeight: 700, background: colors.bg, color: colors.text, border: `1px solid ${colors.border}` }}>
                           <span style={{ width: '5px', height: '5px', borderRadius: '50%', background: colors.dot }} />
-                          {capitalize(member.membership_type)}
+                          {memberLabel(member)}
                         </span>
                       </td>
                       <td style={{ padding: '12px 16px', fontSize: '12px', color: '#4b5563', fontFamily: 'Inter, sans-serif', maxWidth: '180px' }}>{member.qualification || '-'}</td>

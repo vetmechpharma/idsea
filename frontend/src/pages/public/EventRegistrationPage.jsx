@@ -4,6 +4,7 @@ import axios from 'axios';
 import PublicNavbar from '../../components/public/PublicNavbar';
 import PublicFooter from '../../components/public/PublicFooter';
 import PaymentPage from '../../components/PaymentPage';
+import EventEmailVerification from '../../components/EventEmailVerification';
 import PhoneInput from '../../components/PhoneInput';
 import {
   CheckCircle, ArrowRight, ArrowLeft, Phone, Search,
@@ -14,7 +15,7 @@ import {
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
 const REG_CATEGORIES = [
-  { key: 'member', label: 'IDSEA Member', description: 'Academic / Corporate / Entrepreneur member', feeKey: 'member' },
+  { key: 'member', label: 'IDSEA Member', description: 'Approved IDSEA members', feeKey: 'member' },
   { key: 'non_member', label: 'Non-Member', description: 'General participant (address & ID proof required)', feeKey: 'non_member' },
   { key: 'student', label: 'Student / JRF / SRF / RA / Retired', description: 'College info & bonafide certificate required', feeKey: 'student' },
   { key: 'international', label: 'International Delegate', description: 'Fees in USD, Razorpay payment only', feeKey: 'international' },
@@ -38,17 +39,26 @@ export default function EventRegistrationPage() {
   const [info, setInfo] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [waitForm,setWaitForm]=useState({name:'',email:'',phone:''}),[waitResult,setWaitResult]=useState(''),[waitBusy,setWaitBusy]=useState(false),[waitToken,setWaitToken]=useState('');
   const [step, setStep] = useState(0);
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [regResult, setRegResult] = useState(null);
+  const [memberAccessToken,setMemberAccessToken]=useState('');
+  const [couponCode,setCouponCode]=useState('');
+  const [eventAccessToken,setEventAccessToken]=useState('');
+  const [recovery,setRecovery]=useState(false);
+  const [recovered,setRecovered]=useState(null);
+  const [customAnswers,setCustomAnswers]=useState({});
+  const customFields=info?.registration_master?.fields||[];
+  const customCategories=Object.entries(info?.registration_master?.categories||{}).filter(([key])=>key.startsWith('custom_')).map(([key,c])=>({key,label:c.label||key,description:c.description||'Event-specific participant category',feeKey:key}));
+  const categories=[...REG_CATEGORIES,...customCategories].filter(c=>info?.registration_master?.categories?.[c.key]?.enabled!==false).map(c=>({...c,label:info?.registration_master?.categories?.[c.key]?.label||c.label}));
+  const feeCols=[...categories.map(c=>({key:c.key,label:c.label+' ('+(c.key==='international'?'USD':'INR')+')'})),...(categories.some(c=>c.key==='member')?(info?.event_member_plans||[]).map(p=>({key:'member_plan_'+p.key,label:p.label+' (INR)'})):[])];
+  const feeValue=(tier,key,field='fees')=>tier?.[field]?.[key]??(key.startsWith('member_plan_')?tier?.[field]?.member:undefined)??0;
 
   // Step 1: Category
   const [registrationCategory, setRegistrationCategory] = useState('');
-  const [phone, setPhone] = useState('');
-  const [lookupLoading, setLookupLoading] = useState(false);
   const [memberData, setMemberData] = useState(null);
-  const [lookupError, setLookupError] = useState('');
 
   // Step 2: Details
   const [form, setForm] = useState({
@@ -80,6 +90,7 @@ export default function EventRegistrationPage() {
 
   // Current fee tier (earliest tier whose deadline hasn't passed)
   const currentTier = useMemo(() => {
+    if (info?.current_fee_tier) return info.current_fee_tier;
     if (!info?.fee_tiers?.length) return null;
     const today = new Date().toISOString().split('T')[0];
     const sorted = [...info.fee_tiers].sort((a, b) => (a.deadline || '').localeCompare(b.deadline || ''));
@@ -101,28 +112,28 @@ export default function EventRegistrationPage() {
 
   // Fee category key for lookup
   const feeKey = useMemo(() => {
-    if (registrationCategory === 'member') return 'member';
+    if (registrationCategory === 'member') return memberData?.membership_type?'member_plan_'+memberData.membership_type:'member';
     return registrationCategory || 'non_member';
-  }, [registrationCategory]);
+  }, [registrationCategory,memberData?.membership_type]);
 
   // Registration fee from current tier
   const regFee = useMemo(() => {
-    if (!currentTier) return 0;
-    return currentTier.fees?.[feeKey] || 0;
-  }, [currentTier, feeKey]);
+    if (!currentTier) return info?.registration_fee||0;
+    return currentTier.fees?.[feeKey] ?? (registrationCategory==='member'?currentTier.fees?.member:undefined) ?? 0;
+  }, [currentTier, feeKey,registrationCategory,info?.registration_fee]);
 
   // Is free accommodation for this category?
   const isFreeAccom = useMemo(() => {
     if (!accom.enabled) return false;
-    return (accom.free_categories || []).includes(feeKey);
-  }, [accom, feeKey]);
+    return (accom.free_categories || []).includes(feeKey) || (registrationCategory==='member'&&(accom.free_categories||[]).includes('member'));
+  }, [accom, feeKey,registrationCategory]);
 
   // Default accommodation fee from current tier
   const defaultAccomFee = useMemo(() => {
     if (!accom.enabled || !currentTier) return 0;
     if (isFreeAccom) return 0;
-    return currentTier.accommodation_fees?.[feeKey] || 0;
-  }, [accom, currentTier, feeKey, isFreeAccom]);
+    return currentTier.accommodation_fees?.[feeKey] ?? (registrationCategory==='member'?currentTier.accommodation_fees?.member:undefined) ?? 0;
+  }, [accom, currentTier, feeKey, isFreeAccom,registrationCategory]);
 
   // Selected premium hotel details
   const selectedHotel = useMemo(() => {
@@ -178,24 +189,9 @@ export default function EventRegistrationPage() {
   const totalAmount = regFee + accomFee + addPersonFee + addonFee + memFee;
 
   // Member lookup
-  const lookupMember = async () => {
-    if (!phone || phone.length < 5) { setLookupError('Enter a valid phone number'); return; }
-    setLookupLoading(true); setLookupError(''); setMemberData(null);
-    try {
-      const r = await axios.get(`${API}/public/members/lookup?phone=${encodeURIComponent(phone)}`);
-      if (r.data.found) {
-        setMemberData(r.data.member);
-        setForm(f => ({
-          ...f,
-          name: r.data.member.name || '', email: r.data.member.email || '',
-          phone: r.data.member.phone || phone, qualification: r.data.member.qualification || '',
-          organization: r.data.member.organization || '', state: r.data.member.state || '',
-        }));
-      } else {
-        setLookupError('No approved member found with this phone number.');
-      }
-    } catch { setLookupError('Lookup failed. Please try again.'); }
-    setLookupLoading(false);
+  const acceptVerifiedMember=({member,token})=>{
+    setMemberData(member);setMemberAccessToken(token);
+    setForm(f=>({...f,name:member.name||'',email:member.email||'',phone:member.phone||'',qualification:member.qualification||'',organization:member.organization||'',state:member.state||''}));
   };
 
   // PDF upload handler
@@ -224,11 +220,13 @@ export default function EventRegistrationPage() {
   };
 
   // Validation per step
-  const canProceedStep1 = registrationCategory === 'member' ? !!memberData : !!registrationCategory;
+  const eligibleMemberPlans=info?.event_member_plans||[];
+  const memberPlanAllowed=!!memberData && eligibleMemberPlans.some(p=>p.key===memberData.membership_type);
+  const canProceedStep1 = registrationCategory === 'member' ? memberPlanAllowed : !!registrationCategory && (!registrationCategory.startsWith('custom_') || currentTier?.fees?.[registrationCategory]!=null);
 
   const canProceedStep2 = useMemo(() => {
     if (!form.name || !form.email || !form.phone) return false;
-    if (registrationCategory === 'non_member') {
+    if ((registrationCategory === 'non_member' || registrationCategory.startsWith('custom_'))) {
       if (!form.address_line1 || !form.address_state || !form.pincode) return false;
       if (!identityProofUrl) return false;
     }
@@ -244,13 +242,14 @@ export default function EventRegistrationPage() {
     return true;
   }, [form, registrationCategory, identityProofUrl, bonafideCertUrl]);
 
+  const customComplete=customFields.every(f=>!f.required || (f.type==='checkbox'?customAnswers[f.key]===true: String(customAnswers[f.key]??'').trim()!==''));
   const canProceedStep3 = !!accomChoice && (accomChoice !== 'premium_hotel' || (selectedHotelIdx >= 0 && selectedRoomType));
 
   const handleSubmit = async () => {
-    if (!form.name || !form.email || !form.phone) return;
+    if (!form.name || !form.email || !form.phone || !customComplete) return;
     // Prevent duplicate submission if registration already created
     if (regResult) {
-      if (totalAmount > 0) setStep(5);
+      if (regResult.total_amount > 0) setStep(5);
       else setSubmitted(true);
       return;
     }
@@ -259,8 +258,11 @@ export default function EventRegistrationPage() {
       const payload = {
         is_member: registrationCategory === 'member',
         member_id: memberData?.membership_id || '',
+        member_access_token: registrationCategory==='member'?memberAccessToken:'',
         member_category: memberData?.membership_type || '',
         registration_category: registrationCategory,
+        custom_answers: customAnswers,
+        coupon_code:couponCode.trim(),
         name: form.name, email: form.email, phone: form.phone,
         qualification: form.qualification, organization: form.organization, state: form.state,
         address_line1: form.address_line1, address_line2: form.address_line2,
@@ -290,10 +292,11 @@ export default function EventRegistrationPage() {
       const r = await axios.post(`${API}/public/events/${eventId}/register`, payload);
       const reg = r.data.registration;
       setRegResult(reg);
+      setEventAccessToken(r.data.event_access_token||'');
       const serverTotal = reg?.total_amount ?? totalAmount;
       if (serverTotal > 0) setStep(5);
       else setSubmitted(true);
-    } catch (e) { setError(e.response?.data?.detail || 'Registration failed'); }
+    } catch (e) { const message=e.response?.data?.detail || 'Registration failed'; setError(message); if(message==='Event capacity reached. Join the waiting list if enabled.'){setInfo(old=>({...old,capacity:{...old?.capacity,full:true}})); try{const r=await axios.get(API+'/public/events/'+eventId+'/registration-info');setInfo(r.data)}catch{}} }
     setSubmitting(false);
   };
 
@@ -311,12 +314,35 @@ export default function EventRegistrationPage() {
     </div>
   );
 
+  if (recovery) return (
+    <div style={{background:'#f8fafc',minHeight:'100vh'}}><PublicNavbar/><div style={{maxWidth:650,margin:'0 auto',padding:'180px 16px 50px'}}>
+    <div className="admin-card" style={{background:'white',padding:20,borderRadius:12}}>
+      <button type="button" className="btn-secondary" onClick={()=>{setRecovery(false);setRecovered(null);setEventAccessToken('')}}>Back to registration</button>
+      {!recovered?<EventEmailVerification eventId={eventId} purpose="recovery" onVerified={r=>{setRecovered(r.registration);setEventAccessToken(r.token)}}/>:<>
+      <h2>Existing registration</h2><p>{recovered.name}</p>{recovered.delegate_id&&<p><strong>Delegate ID: {recovered.delegate_id}</strong></p>}<p>Payment status: {recovered.payment_status}</p><p>Saved amount: {recovered.currency||(recovered.registration_category==='international'?'USD':'INR')} {recovered.total_amount}</p>
+      {['pending','rejected'].includes(recovered.payment_status)&&recovered.total_amount>0?<><p style={{fontSize:13,color:'#92400e'}}>If you have already paid or money was debited, contact IDSEA before retrying.</p><PaymentPage amount={recovered.total_amount} name={recovered.name} email={recovered.email} phone={recovered.phone} purpose="event_registration" eventRegistrationId={recovered.id} eventAccessToken={eventAccessToken} currency={recovered.currency||(recovered.registration_category==='international'?'USD':'INR')} isInternational={(recovered.currency||(recovered.registration_category==='international'?'USD':'INR'))==='USD'} onSuccess={method=>setRecovered(r=>({...r,payment_status:method==='razorpay'?'paid':'verification_pending'}))} onCancel={()=>setRecovered(null)}/></>:<p>No further payment is available for this registration at present.</p>}
+      </>}
+    </div></div><PublicFooter/></div>
+  );
+
+  if (!submitted && (info?.capacity?.full || error==='Event capacity reached. Join the waiting list if enabled.')) return (
+    <div style={{background:'#f8fafc',minHeight:'100vh'}}><PublicNavbar/><div style={{maxWidth:600,margin:'0 auto',padding:'180px 16px 50px'}}><div className="admin-card">
+      <h2 style={{color:'#0c3c60'}}>Registration capacity reached</h2><p>{info?.title}</p><p>No seat or payment is confirmed by a waiting-list request.</p>
+      {info?.capacity?.waitlist_enabled ? (waitResult?<p role="status">{waitResult}</p>:!waitToken?<EventEmailVerification eventId={eventId} purpose="waitlist" onVerified={r=>{setWaitToken(r.token);setWaitForm(old=>({...old,email:r.email}))}}/>:<form onSubmit={async e=>{e.preventDefault();setWaitBusy(true);setError('');try{const r=await axios.post(API+'/public/events/'+eventId+'/waiting-list',{...waitForm,waitlist_token:waitToken});setWaitResult(r.data.message)}catch(e){setError(e.response?.data?.detail||'Unable to join waiting list');if(e.response?.status===401)setWaitToken('')}finally{setWaitBusy(false)}}}>
+      {['name','email','phone'].map(k=><label key={k} style={{display:'block',margin:'10px 0',textTransform:'capitalize'}}>{k}<input className="form-input" required type={k==='email'?'email':k==='phone'?'tel':'text'} maxLength={k==='email'?254:k==='phone'?25:150} readOnly={k==='email'} value={waitForm[k]} onChange={e=>setWaitForm(old=>({...old,[k]:e.target.value}))}/></label>)}
+      <button className="btn-primary" disabled={waitBusy}>{waitBusy?'Submitting…':'Join waiting list'}</button></form>):<p>Waiting list may not be enabled. Refresh to check current availability or contact IDSEA.</p>}
+      {error&&<p role="alert" style={{color:'#b91c1c'}}>{error}</p>}
+      <div style={{display:'flex',gap:8,flexWrap:'wrap',marginTop:16}}><button type="button" className="btn-secondary" onClick={()=>setRecovery(true)}>Resume existing registration</button><button type="button" className="btn-secondary" onClick={()=>window.location.reload()}>Refresh availability</button><Link to="/events" className="btn-secondary">Back to Events</Link></div>
+    </div></div><PublicFooter/></div>
+  );
+
   if (error && !info) return (
     <div style={{ background: '#f8fafc', minHeight: '100vh' }}>
       <PublicNavbar />
       <div style={{ paddingTop: '200px', textAlign: 'center', padding: '200px 24px 80px' }}>
         <div style={{ maxWidth: '500px', margin: '0 auto', background: 'white', borderRadius: '16px', padding: '48px', boxShadow: '0 4px 12px rgba(0,0,0,0.06)' }}>
           <p style={{ color: '#ef4444', fontSize: '16px', fontFamily: 'Poppins', fontWeight: 600 }}>{error}</p>
+          <button type="button" className="btn-secondary" onClick={()=>setRecovery(true)} style={{marginTop:12}}>Resume existing registration</button><br/>
           <Link to="/events" className="btn-primary" style={{ textDecoration: 'none', marginTop: '16px', display: 'inline-flex' }}>Back to Events</Link>
         </div>
       </div>
@@ -336,7 +362,9 @@ export default function EventRegistrationPage() {
           <p style={{ color: '#6b7280', fontSize: '14px', marginBottom: '24px' }}>You have been registered for <strong>{info?.title}</strong>.</p>
           <div style={{ background: '#f0f9ff', borderRadius: '10px', padding: '20px', textAlign: 'left', marginBottom: '24px' }}>
             <div style={{ display: 'grid', gap: '8px', fontSize: '14px' }}>
+              {regResult?.delegate_id&&<div><span style={{ color: '#6b7280' }}>Delegate ID:</span> <strong>{regResult.delegate_id}</strong></div>}
               <div><span style={{ color: '#6b7280' }}>Name:</span> <strong>{regResult?.name}</strong></div>
+              {regResult?.discount_amount>0&&<div>Coupon {regResult.coupon_code}: discount {regResult.currency==='USD'?'$':'₹'}{regResult.discount_amount}</div>}
               <div><span style={{ color: '#6b7280' }}>Category:</span> <strong style={{ textTransform: 'capitalize' }}>{regResult?.registration_category?.replace('_', ' ')}</strong></div>
               <div><span style={{ color: '#6b7280' }}>Registration Fee:</span> <strong>{currSym}{regResult?.registration_fee}</strong></div>
               {regResult?.accommodation_fee > 0 && <div><span style={{ color: '#6b7280' }}>Accommodation:</span> <strong>{currSym}{regResult?.accommodation_fee}</strong></div>}
@@ -347,7 +375,7 @@ export default function EventRegistrationPage() {
                 <span style={{ color: '#0c3c60', fontWeight: 700, fontSize: '16px' }}>Total: {currSym}{regResult?.total_amount}</span>
               </div>
               <div><span style={{ color: '#6b7280' }}>Payment:</span>{' '}
-                {regResult?.payment_status === 'paid'
+                {regResult?.payment_status === 'complimentary' ? <span style={{color:'#15803d',fontWeight:600}}>No payment required</span> : regResult?.payment_status === 'paid'
                   ? <span style={{ color: '#1e7a4d', fontWeight: 600 }}>Paid</span>
                   : regResult?.payment_status === 'verification_pending'
                     ? <span style={{ color: '#d97706', fontWeight: 600 }}>Verification Pending</span>
@@ -437,7 +465,7 @@ export default function EventRegistrationPage() {
                         <tr>
                           <th>Tier</th>
                           <th>Deadline</th>
-                          {FEE_TABLE_COLS.map(c => <th key={c.key}>{c.label}</th>)}
+                          {feeCols.map(c => <th key={c.key}>{c.label}</th>)}
                         </tr>
                       </thead>
                       <tbody>
@@ -453,9 +481,9 @@ export default function EventRegistrationPage() {
                                 <CalendarClock size={13} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '4px', color: '#6b7280' }} />
                                 {formatDate(tier.deadline)}
                               </td>
-                              {FEE_TABLE_COLS.map(c => (
+                              {feeCols.map(c => (
                                 <td key={c.key} className="amount">
-                                  {c.key === 'international' ? '$' : '\u20B9'}{(tier.fees?.[c.key] || 0).toLocaleString('en-IN')}
+                                  {c.key === 'international' ? '$' : '\u20B9'}{feeValue(tier,c.key).toLocaleString('en-IN')}
                                 </td>
                               ))}
                             </tr>
@@ -479,11 +507,11 @@ export default function EventRegistrationPage() {
                             <span style={{ fontSize: '12px', color: '#6b7280' }}>By {formatDate(tier.deadline)}</span>
                           </div>
                           <div className="fee-card-body">
-                            {FEE_TABLE_COLS.map(c => (
+                            {feeCols.map(c => (
                               <div key={c.key} className="fee-card-row">
                                 <span>{c.label.replace(' (INR)', '').replace(' (USD)', '')}</span>
                                 <span style={{ fontFamily: 'Poppins', fontWeight: 700, color: '#0c3c60' }}>
-                                  {c.key === 'international' ? '$' : '\u20B9'}{(tier.fees?.[c.key] || 0).toLocaleString('en-IN')}
+                                  {c.key === 'international' ? '$' : '\u20B9'}{feeValue(tier,c.key).toLocaleString('en-IN')}
                                 </span>
                               </div>
                             ))}
@@ -503,7 +531,7 @@ export default function EventRegistrationPage() {
                     Standard accommodation with registration. Premium hotels available as upgrade.
                     {(accom.free_categories || []).length > 0 && (
                       <span style={{ display: 'block', marginTop: '4px', color: '#1e7a4d', fontWeight: 600 }}>
-                        Free accommodation for: {accom.free_categories.map(c => REG_CATEGORIES.find(rc => rc.feeKey === c)?.label || c).join(', ')}
+                        Free accommodation for: {accom.free_categories.map(c => categories.find(rc => rc.feeKey === c)?.label || c).join(', ')}
                       </span>
                     )}
                   </p>
@@ -513,7 +541,7 @@ export default function EventRegistrationPage() {
                         <tr>
                           <th>Tier</th>
                           <th>Deadline</th>
-                          {FEE_TABLE_COLS.filter(c => c.key !== 'international').map(c => <th key={c.key}>{c.label}</th>)}
+                          {feeCols.filter(c => c.key !== 'international').map(c => <th key={c.key}>{c.label}</th>)}
                         </tr>
                       </thead>
                       <tbody>
@@ -527,9 +555,9 @@ export default function EventRegistrationPage() {
                                 {isActive && <span className="active-badge">CURRENT</span>}
                               </td>
                               <td style={{ whiteSpace: 'nowrap' }}><CalendarClock size={13} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '4px', color: '#6b7280' }} />{formatDate(tier.deadline)}</td>
-                              {FEE_TABLE_COLS.filter(c => c.key !== 'international').map(c => (
+                              {feeCols.filter(c => c.key !== 'international').map(c => (
                                 <td key={c.key} className="amount">
-                                  {freeCats.includes(c.key) ? <span className="free-badge">FREE</span> : `\u20B9${(tier.accommodation_fees?.[c.key] || 0).toLocaleString('en-IN')}`}
+                                  {freeCats.includes(c.key) ? <span className="free-badge">FREE</span> : `\u20B9${feeValue(tier,c.key,'accommodation_fees').toLocaleString('en-IN')}`}
                                 </td>
                               ))}
                             </tr>
@@ -606,6 +634,7 @@ export default function EventRegistrationPage() {
                   style={{ padding: '16px 40px', fontSize: '16px', fontFamily: 'Poppins', fontWeight: 700 }}>
                   Proceed to Register <ArrowRight size={18} />
                 </button>
+                <div style={{marginTop:12}}><button type="button" className="btn-secondary" onClick={()=>setRecovery(true)}>Already registered? Resume payment</button></div>
               </div>
             </div>
           )}
@@ -620,14 +649,15 @@ export default function EventRegistrationPage() {
                 <h3 style={{ fontFamily: 'Poppins', fontSize: '18px', fontWeight: 700, color: '#0c3c60', marginBottom: '24px' }}>Select Registration Category</h3>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '12px', marginBottom: '24px' }}>
-                  {REG_CATEGORIES.map(cat => {
-                    const fee = currentTier?.fees?.[cat.feeKey] || 0;
+                  {categories.map(cat => {
+                    const fee = currentTier?.fees?.[cat.feeKey] ?? info?.registration_fee ?? 0;
                     const isSelected = registrationCategory === cat.key;
                     return (
                       <button key={cat.key} onClick={() => {
                         setRegistrationCategory(cat.key);
-                        if (cat.key !== 'member') { setMemberData(null); setPhone(''); setLookupError(''); }
+                        if (cat.key !== 'member') { setMemberData(null); setMemberAccessToken(''); }
                       }}
+                        disabled={cat.key.startsWith('custom_')&&currentTier?.fees?.[cat.key]==null}
                         data-testid={`cat-${cat.key}`}
                         style={{
                           padding: '20px 16px', borderRadius: '12px', cursor: 'pointer', textAlign: 'left',
@@ -635,7 +665,7 @@ export default function EventRegistrationPage() {
                           background: isSelected ? '#f0fdf4' : 'white', transition: 'all 0.2s ease'
                         }}>
                         <div style={{ fontFamily: 'Poppins', fontWeight: 700, fontSize: '14px', color: '#111827', marginBottom: '4px' }}>{cat.label}</div>
-                        <div style={{ fontSize: '12px', color: '#6b7280', marginBottom: '8px' }}>{cat.description}</div>
+                        <div style={{ fontSize: '12px', color: '#6b7280', marginBottom: '8px' }}>{cat.key==='member' ? ((info?.event_member_plans||[]).map(p=>p.label).join(' / ')||'No eligible membership plans') : cat.description}</div>
                         {currentTier && cat.key !== 'member' && (
                           <div style={{ fontFamily: 'Poppins', fontWeight: 800, fontSize: '16px', color: '#0c3c60' }}>
                             {cat.key === 'international' ? '$' : '\u20B9'}{fee.toLocaleString('en-IN')}
@@ -643,7 +673,7 @@ export default function EventRegistrationPage() {
                         )}
                         {cat.key === 'member' && currentTier && (
                           <div style={{ fontSize: '12px', color: '#1e7a4d', fontWeight: 600 }}>
-                            {'\u20B9'}{(currentTier.fees?.member || 0).toLocaleString('en-IN')} (all member types)
+                            {'\u20B9'}{(currentTier.fees?.member || 0).toLocaleString('en-IN')} (common member fee; plan-specific rates may apply)
                           </div>
                         )}
                       </button>
@@ -652,39 +682,28 @@ export default function EventRegistrationPage() {
                 </div>
 
                 {/* IDSEA Member Lookup */}
-                {registrationCategory === 'member' && !memberData && (
-                  <div style={{ background: '#f8fafc', borderRadius: '10px', padding: '20px', border: '1px solid #e5e7eb', marginBottom: '16px' }}>
-                    <label className="form-label"><Phone size={14} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '6px' }} />Enter your registered mobile number</label>
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      <input value={phone} onChange={e => setPhone(e.target.value)} className="form-input" placeholder="+91 98765 43210" data-testid="phone-lookup-input" style={{ flex: 1 }}
-                        onKeyDown={e => e.key === 'Enter' && lookupMember()} />
-                      <button onClick={lookupMember} disabled={lookupLoading} data-testid="lookup-btn" className="btn-primary" style={{ whiteSpace: 'nowrap' }}>
-                        {lookupLoading ? 'Searching...' : <><Search size={14} /> Find</>}
-                      </button>
-                    </div>
-                    {lookupError && <p style={{ color: '#ef4444', fontSize: '13px', marginTop: '8px' }}>{lookupError}</p>}
-                  </div>
-                )}
+                {registrationCategory === 'member' && !memberData && <EventEmailVerification eventId={eventId} purpose="member" onVerified={acceptVerifiedMember}/>}
 
                 {/* Member Found */}
                 {registrationCategory === 'member' && memberData && (
                   <div style={{ background: '#f0fdf4', borderRadius: '10px', padding: '20px', border: '1px solid #bbf7d0', marginBottom: '16px' }}>
+                    {!memberPlanAllowed && <p role="alert" style={{color:'#b91c1c'}}>This membership plan is not eligible for this event.</p>}
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
                       <CheckCircle size={18} style={{ color: '#1e7a4d' }} />
                       <span style={{ fontFamily: 'Poppins', fontWeight: 700, color: '#1e7a4d', fontSize: '14px' }}>Member Found!</span>
-                      <button onClick={() => { setMemberData(null); setPhone(''); }} style={{ marginLeft: 'auto', background: 'none', border: 'none', cursor: 'pointer', color: '#6b7280', fontSize: '12px' }}>Change</button>
+                      <button onClick={() => { setMemberData(null); setMemberAccessToken(''); }} style={{ marginLeft: 'auto', background: 'none', border: 'none', cursor: 'pointer', color: '#6b7280', fontSize: '12px' }}>Change</button>
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '14px' }}>
                       <div><span style={{ color: '#6b7280' }}>Name:</span> <strong>{memberData.name}</strong></div>
                       <div><span style={{ color: '#6b7280' }}>ID:</span> <strong>{memberData.membership_id}</strong></div>
-                      <div><span style={{ color: '#6b7280' }}>Type:</span> <span style={{ textTransform: 'capitalize' }}>{memberData.membership_type}</span></div>
+                      <div><span style={{ color: '#6b7280' }}>Type:</span> <span style={{ textTransform: 'capitalize' }}>{(info?.membership_plans||[]).find(p=>p.key===memberData.membership_type)?.label || memberData.membership_type}</span></div>
                       <div><span style={{ color: '#6b7280' }}>Org:</span> {memberData.organization}</div>
                     </div>
                     {currentTier && (
                       <div style={{ marginTop: '12px', padding: '12px', background: 'white', borderRadius: '8px', border: '1px solid #e5e7eb' }}>
                         <span style={{ fontSize: '13px', color: '#6b7280' }}>Registration Fee ({currentTier.name}):</span>
                         <span style={{ fontSize: '18px', fontWeight: 800, color: '#0c3c60', marginLeft: '8px', fontFamily: 'Poppins' }}>
-                          {'\u20B9'}{currentTier.fees?.member || 0}
+                          {'\u20B9'}{regFee}
                         </span>
                       </div>
                     )}
@@ -695,7 +714,7 @@ export default function EventRegistrationPage() {
                 {registrationCategory && registrationCategory !== 'member' && currentTier && (
                   <div style={{ background: '#f0f9ff', borderRadius: '10px', padding: '16px', border: '1px solid #bae6fd', marginBottom: '16px' }}>
                     <span style={{ fontSize: '13px', color: '#6b7280' }}>
-                      {REG_CATEGORIES.find(c => c.key === registrationCategory)?.label} Fee ({currentTier.name}):
+                      {categories.find(c => c.key === registrationCategory)?.label} Fee ({currentTier.name}):
                     </span>
                     <span style={{ fontSize: '18px', fontWeight: 800, color: '#0c3c60', marginLeft: '8px', fontFamily: 'Poppins' }}>
                       {registrationCategory === 'international' ? '$' : '\u20B9'}{regFee}
@@ -740,7 +759,7 @@ export default function EventRegistrationPage() {
                 </div>
 
                 {/* Non-Member: Address + ID Proof */}
-                {registrationCategory === 'non_member' && (
+                {(registrationCategory === 'non_member' || registrationCategory.startsWith('custom_')) && (
                   <div style={{ background: '#fef3c7', borderRadius: '10px', padding: '20px', marginTop: '16px', border: '1px solid #fde68a' }}>
                     <h4 style={{ fontFamily: 'Poppins', fontSize: '14px', fontWeight: 600, color: '#92400e', marginBottom: '12px' }}>
                       Address & Identity Proof (Required for Non-Members)
@@ -965,9 +984,10 @@ export default function EventRegistrationPage() {
                   </div>
                 )}
 
+                {customFields.length>0 && <div style={{marginTop:16,marginBottom:16}}><h3>Additional information</h3>{customFields.map(f=><label key={f.key} className="form-group" style={{display:'block',marginBottom:12}}>{f.label}{f.required?' *':''}{f.type==='checkbox'?<input type="checkbox" checked={customAnswers[f.key]===true} onChange={e=>setCustomAnswers(old=>({...old,[f.key]:e.target.checked}))}/>:f.type==='select'?<select className="form-input" value={customAnswers[f.key]||''} onChange={e=>setCustomAnswers(old=>({...old,[f.key]:e.target.value}))}><option value="">Select</option>{f.options.map(x=><option key={x} value={x}>{x}</option>)}</select>:f.type==='textarea'?<textarea className="form-input" maxLength={2000} value={customAnswers[f.key]||''} onChange={e=>setCustomAnswers(old=>({...old,[f.key]:e.target.value}))}/>:<input className="form-input" type={f.type} maxLength={2000} value={customAnswers[f.key]||''} onChange={e=>setCustomAnswers(old=>({...old,[f.key]:e.target.value}))}/>}</label>)}</div>}
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '24px' }}>
                   <button onClick={() => setStep(1)} className="btn-secondary"><ArrowLeft size={14} /> Back</button>
-                  <button onClick={() => canProceedStep2 && setStep(accomEnabled ? 3 : 4)} disabled={!canProceedStep2}
+                  <button onClick={() => canProceedStep2 && customComplete && setStep(accomEnabled ? 3 : 4)} disabled={!canProceedStep2 || !customComplete}
                     className="btn-primary" data-testid="step2-next" style={{ opacity: !canProceedStep2 ? 0.5 : 1 }}>
                     Next <ArrowRight size={14} />
                   </button>
@@ -1131,11 +1151,11 @@ export default function EventRegistrationPage() {
                       <div><span style={{ color: '#6b7280' }}>Name:</span> <strong>{form.name}</strong></div>
                       <div><span style={{ color: '#6b7280' }}>Email:</span> {form.email}</div>
                       <div><span style={{ color: '#6b7280' }}>Phone:</span> {form.phone}</div>
-                      <div><span style={{ color: '#6b7280' }}>Category:</span> <strong style={{ textTransform: 'capitalize' }}>{REG_CATEGORIES.find(c => c.key === registrationCategory)?.label}</strong></div>
+                      <div><span style={{ color: '#6b7280' }}>Category:</span> <strong style={{ textTransform: 'capitalize' }}>{categories.find(c => c.key === registrationCategory)?.label}</strong></div>
                       {registrationCategory === 'member' && memberData?.membership_id && (
                         <div><span style={{ color: '#6b7280' }}>Member ID:</span> <strong>{memberData.membership_id}</strong></div>
                       )}
-                      {registrationCategory === 'non_member' && form.address_line1 && (
+                      {(registrationCategory === 'non_member' || registrationCategory.startsWith('custom_')) && form.address_line1 && (
                         <div style={{ gridColumn: 'span 2' }}><span style={{ color: '#6b7280' }}>Address:</span> {form.address_line1}{form.address_line2 ? `, ${form.address_line2}` : ''}, {form.district ? `${form.district}, ` : ''}{form.address_state} - {form.pincode}</div>
                       )}
                       {registrationCategory === 'student' && form.college && (
@@ -1193,6 +1213,7 @@ export default function EventRegistrationPage() {
                     </div>
                   )}
 
+                  <div className="form-group"><label>Coupon code (optional)</label><input className="form-input" value={couponCode} maxLength={32} onChange={e=>setCouponCode(e.target.value.toUpperCase())} placeholder="Enter event coupon"/><small>Eligibility and discount will be verified when you save your registration. The next screen shows the final payable amount.</small></div>
                   {/* Fee Breakdown */}
                   <div style={{ background: '#f0f9ff', borderRadius: '10px', padding: '20px', border: '1px solid #bae6fd' }}>
                     <h4 style={{ fontFamily: 'Poppins', fontSize: '14px', fontWeight: 600, color: '#0c3c60', marginBottom: '12px' }}>
@@ -1236,7 +1257,7 @@ export default function EventRegistrationPage() {
                         </div>
                       )}
                       <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '2px solid #0c3c60', paddingTop: '10px', marginTop: '4px' }}>
-                        <span style={{ fontFamily: 'Poppins', fontWeight: 700, fontSize: '16px', color: '#0c3c60' }}>Total Amount</span>
+                        <span style={{ fontFamily: 'Poppins', fontWeight: 700, fontSize: '16px', color: '#0c3c60' }}>Total before discount</span>
                         <span style={{ fontFamily: 'Poppins', fontWeight: 800, fontSize: '20px', color: '#0c3c60' }}>{currSym}{totalAmount.toLocaleString('en-IN')}</span>
                       </div>
                     </div>
@@ -1261,6 +1282,7 @@ export default function EventRegistrationPage() {
             {step === 5 && regResult && (
               <div data-testid="step-5-payment">
                 <h3 style={{ fontFamily: 'Poppins', fontSize: '18px', fontWeight: 700, color: '#0c3c60', marginBottom: '24px' }}>Complete Payment</h3>
+                {regResult.discount_amount>0&&<p style={{color:'#15803d'}}>Coupon {regResult.coupon_code} applied: {regResult.currency==='USD'?'$':'₹'}{regResult.discount_amount} discount</p>}
                 <PaymentPage
                   amount={regResult.total_amount}
                   name={regResult.name}
@@ -1269,11 +1291,12 @@ export default function EventRegistrationPage() {
                   purpose="event_registration"
                   memberId={memberData?.membership_id || ''}
                   eventRegistrationId={regResult.id}
+                  eventAccessToken={eventAccessToken}
                   membershipType={membershipType || memberData?.membership_type || ''}
-                  currency={currency}
-                  isInternational={isInternational}
+                  currency={regResult.currency||currency}
+                  isInternational={(regResult.currency||currency)==='USD'}
                   onSuccess={handlePaymentSuccess}
-                  onCancel={() => setSubmitted(true)}
+                  onCancel={() => {setSubmitted(false);setRecovery(true);setRecovered(null)}}
                 />
               </div>
             )}
