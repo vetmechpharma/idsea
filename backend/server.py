@@ -1426,6 +1426,23 @@ async def membership_filter_value(value):
 def membership_student_format(value,plan=None):
     return membership_key_family(value)=="student" or membership_key_family((plan or {}).get("label"))=="student"
 
+async def is_student_membership(key):
+    if membership_student_format(key):
+        return True
+    plan = resolve_membership_plan(key, await membership_catalogue_all())
+    return membership_student_format(key, plan)
+
+
+def validate_student_application(data):
+    if not all((value or "").strip() for value in (
+        data.year_of_study, data.graduation_year, data.enrollment_number
+    )):
+        raise HTTPException(400, "Year of study, graduation year and enrollment number are required")
+    url = data.college_id_url or ""
+    if not re.fullmatch(r"/api/uploads/college_id_[0-9a-f]{12}\.webp", url) or not (UPLOAD_DIR / Path(url).name).is_file():
+        raise HTTPException(400, "Please upload your college ID card")
+
+
 @api_router.get("/public/member-stats")
 async def get_public_member_stats(approved_only: bool = False):
     query={"status":"approved"} if approved_only else {}
@@ -1463,7 +1480,11 @@ async def get_public_members(
             {"organization": {"$regex": search, "$options": "i"}},
             {"specialization": {"$regex": search, "$options": "i"}}
         ]
-    members = await db.members.find(query, {"_id": 0, "phone": 0, "address": 0}).to_list(500)
+    members = await db.members.find(query, {
+        "_id": 0, "phone": 0, "address": 0, "college_id_url": 0,
+        "college_id_verified": 0, "enrollment_number": 0,
+        "year_of_study": 0, "graduation_year": 0, "identity_proof_url": 0,
+    }).to_list(500)
     plans=await membership_catalogue_all()
     for member in members:
         plan=resolve_membership_plan(member.get("membership_type"),plans)
@@ -1484,6 +1505,8 @@ async def apply_membership(data: MemberCreate, background_tasks: BackgroundTasks
     plan=next((p for p in plans if p.get("key")==data.membership_type),None)
     if not plan:
         raise HTTPException(400,"Membership plan is unavailable")
+    if membership_student_format(data.membership_type, plan):
+        validate_student_application(data)
     profile=membership_form_profile(plan)
     if profile=="farmer":
         if data.prefix not in ("Mr.","Mrs.","Ms."):
@@ -2289,8 +2312,8 @@ async def approve_member(member_id: str, background_tasks: BackgroundTasks, admi
 
     # Block approval for student members whose college ID is not verified
     mtype = member.get("membership_type", "academic")
-    if mtype in ("student", "students_membership"):
-        if member.get("college_id_url") and not member.get("college_id_verified"):
+    if await is_student_membership(mtype):
+        if not member.get("college_id_url") or not member.get("college_id_verified"):
             raise HTTPException(status_code=400, detail="Cannot approve: Student's college ID must be verified first")
 
     # Generate membership ID — reuse existing if member already has one (prevents gaps on re-approval)
@@ -6028,7 +6051,7 @@ async def admin_get_membership_plans(admin=Depends(get_current_admin)):
         for d in defaults:
             await db.membership_plans.insert_one(d)
         plans = defaults
-    return plans
+    return [{**p, "student_format": membership_student_format(p.get("key"), p)} for p in plans]
 
 
 @api_router.post("/admin/membership-plans")
@@ -6082,7 +6105,7 @@ async def public_get_membership_plans():
             {"key": "corporate", "label": "Corporate", "fee_inr": 25100, "fee_usd": 300, "enabled": True},
             {"key": "international", "label": "International Delegates", "fee_inr": 0, "fee_usd": 100, "enabled": True},
         ]
-    return plans
+    return [{**p, "student_format": membership_student_format(p.get("key"), p)} for p in plans]
 
 
 # =================== MEMBERSHIP ID CONFIG ===================
@@ -7366,7 +7389,7 @@ async def verify_college_id(member_id: str, admin=Depends(get_current_admin)):
     member = await db.members.find_one({"id": member_id}, {"_id": 0})
     if not member:
         raise HTTPException(status_code=404, detail="Member not found")
-    if member.get("membership_type") not in ("student", "students_membership"):
+    if not await is_student_membership(member.get("membership_type")):
         raise HTTPException(status_code=400, detail="Only student members can have college ID verified")
     if not member.get("college_id_url"):
         raise HTTPException(status_code=400, detail="No college ID uploaded for this member")
