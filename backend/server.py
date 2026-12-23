@@ -1,7 +1,7 @@
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, BackgroundTasks, UploadFile, File, Query, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from starlette.background import BackgroundTask
-from fastapi.responses import StreamingResponse, FileResponse
+from fastapi.responses import StreamingResponse, FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -1426,6 +1426,15 @@ async def membership_filter_value(value):
 def membership_student_format(value,plan=None):
     return membership_key_family(value)=="student" or membership_key_family((plan or {}).get("label"))=="student"
 
+def international_plan(plan):
+    return any(membership_key_family(plan.get(field)) == "international" for field in ("key", "label"))
+
+
+def membership_plan_flags(plan):
+    return {**plan, "student_format": membership_student_format(plan.get("key"), plan),
+            "international_format": international_plan(plan)}
+
+
 async def is_student_membership(key):
     if membership_student_format(key):
         return True
@@ -1499,6 +1508,37 @@ def membership_form_profile(plan):
     # Compatibility for existing farmer plan; explicit configuration wins.
     return plan.get("form_profile") or ("farmer" if plan.get("key")=="farmer" else "standard")
 
+@api_router.post("/public/membership-identity")
+async def upload_membership_identity(file: UploadFile = File(...)):
+    # Keep passport and national ID files outside public static uploads.
+    limit = 10 * 1024 * 1024
+    content = await file.read(limit + 1)
+    if len(content) > limit or not (file.filename or "").lower().endswith(".pdf") or not content.startswith(b"%PDF-"):
+        raise HTTPException(400, "Upload a PDF identity proof up to 10 MB")
+    token = uuid.uuid4().hex
+    await db.membership_identity_docs.create_index("expires_at", expireAfterSeconds=0)
+    await db.membership_identity_docs.insert_one({
+        "_id": token, "content": content, "expires_at": datetime.now(timezone.utc) + timedelta(days=1)
+    })
+    return {"file_url": "private:" + token}
+
+
+@api_router.get("/admin/members/{member_id}/identity-proof")
+async def download_membership_identity(member_id: str, admin=Depends(get_current_admin)):
+    member = await db.members.find_one({"id": member_id}, {"identity_proof_url": 1})
+    ref = (member or {}).get("identity_proof_url") or ""
+    if ref.startswith("private:"):
+        doc = await db.membership_identity_docs.find_one({"_id": ref[8:], "member_id": member_id})
+        if doc:
+            return Response(content=bytes(doc["content"]), media_type="application/pdf", headers={
+                "Cache-Control": "private, no-store", "Content-Disposition": 'attachment; filename="identity-proof.pdf"'})
+    elif re.fullmatch(r"/api/uploads/[0-9a-f-]{36}\.pdf", ref, re.I):
+        path = UPLOAD_DIR / Path(ref).name
+        if path.is_file():
+            return FileResponse(path, filename="identity-proof.pdf", headers={"Cache-Control": "private, no-store"})
+    raise HTTPException(404, "Identity proof unavailable")
+
+
 @api_router.post("/public/members/apply")
 async def apply_membership(data: MemberCreate, background_tasks: BackgroundTasks):
     plans=await public_get_membership_plans()
@@ -1507,6 +1547,15 @@ async def apply_membership(data: MemberCreate, background_tasks: BackgroundTasks
         raise HTTPException(400,"Membership plan is unavailable")
     if membership_student_format(data.membership_type, plan):
         validate_student_application(data)
+    if international_plan(plan):
+        addr = data.permanent_address or {}
+        if any(not str(addr.get(k) or "").strip() for k in ("line1", "state", "country", "pincode")):
+            raise HTTPException(400, "Complete the international address including country and postal code")
+        data.country = addr["country"].strip()
+        if not re.fullmatch(r"private:[0-9a-f]{32}", data.identity_proof_url or ""):
+            raise HTTPException(400, "Upload your passport or national ID as a PDF")
+    else:
+        data.identity_proof_url = ""
     profile=membership_form_profile(plan)
     if profile=="farmer":
         if data.prefix not in ("Mr.","Mrs.","Ms."):
@@ -1532,7 +1581,21 @@ async def apply_membership(data: MemberCreate, background_tasks: BackgroundTasks
     # Derive state from permanent_address for backward compat
     if data.permanent_address and data.permanent_address.get("state"):
         member.state = data.permanent_address["state"]
-    await db.members.insert_one(member.model_dump())
+    if international_plan(plan):
+        claim = await db.membership_identity_docs.update_one(
+            {"_id": data.identity_proof_url[8:], "member_id": {"$exists": False},
+             "expires_at": {"$gt": datetime.now(timezone.utc)}},
+            {"$set": {"member_id": member.id}, "$unset": {"expires_at": ""}})
+        if not claim.matched_count:
+            raise HTTPException(400, "Identity proof expired or already used. Please upload again.")
+    try:
+        await db.members.insert_one(member.model_dump())
+    except Exception:
+        if international_plan(plan) and not await db.members.find_one({"id": member.id}, {"_id": 1}):
+            await db.membership_identity_docs.update_one(
+                {"_id": data.identity_proof_url[8:], "member_id": member.id},
+                {"$unset": {"member_id": ""}, "$set": {"expires_at": datetime.now(timezone.utc) + timedelta(days=1)}})
+        raise
 
     # Acknowledgements must not block the saved application response.
     async def _send_application_acknowledgements():
@@ -2300,7 +2363,9 @@ async def admin_update_member(member_id: str, data: MemberUpdate, admin=Depends(
 
 @api_router.delete("/admin/members/{member_id}")
 async def admin_delete_member(member_id: str, admin=Depends(get_current_admin)):
-    await db.members.delete_one({"id": member_id})
+    deleted = await db.members.delete_one({"id": member_id})
+    if deleted.deleted_count:
+        await db.membership_identity_docs.delete_one({"member_id": member_id})
     return {"message": "Member deleted"}
 
 
@@ -2732,7 +2797,9 @@ async def send_payment_reminders(data: dict, background_tasks: BackgroundTasks, 
         for m in members:
             mtype = m.get("membership_type", "academic")
             plan = plans.get(mtype, {})
-            fee = plan.get("fee_inr", 0) if mtype != "international" else plan.get("fee_usd", 100)
+            fee = plan.get("fee_inr", 0)
+            if international_plan(plan):
+                fee = " / ".join(f"{code} {plan[field]}" for code, field in (("USD", "fee_usd"), ("INR", "fee_inr")) if float(plan.get(field) or 0) > 0)
             if m.get("phone"):
                 await send_whatsapp_notification(m["phone"], "payment_reminder", {
                     "name": _full_name(m), "membership_type": mtype,
@@ -4091,12 +4158,12 @@ async def validate_membership_payment(member_id, membership_type, currency, amou
     actual_type = member.get("membership_type")
     if membership_type and membership_type != actual_type:
         raise HTTPException(400, "Membership plan does not match application")
-    if currency not in ("INR", "USD") or (currency == "USD" and actual_type != "international"):
-        raise HTTPException(400, "Currency is not available for this membership")
     plans = await public_get_membership_plans()
     plan = next((p for p in plans if p.get("key") == actual_type), None)
     if not plan:
         raise HTTPException(400, "Membership plan is unavailable; contact IDSEA")
+    if currency not in ("INR", "USD") or (currency == "USD" and not international_plan(plan)):
+        raise HTTPException(400, "Currency is not available for this membership")
     expected = float(plan.get("fee_usd" if currency == "USD" else "fee_inr") or 0)
     if not (expected > 0 and amount > 0 and round(amount * 100) == round(expected * 100)):
         raise HTTPException(400, "Payment amount does not match the configured membership fee")
@@ -6051,7 +6118,7 @@ async def admin_get_membership_plans(admin=Depends(get_current_admin)):
         for d in defaults:
             await db.membership_plans.insert_one(d)
         plans = defaults
-    return [{**p, "student_format": membership_student_format(p.get("key"), p)} for p in plans]
+    return [membership_plan_flags(p) for p in plans]
 
 
 @api_router.post("/admin/membership-plans")
@@ -6105,7 +6172,7 @@ async def public_get_membership_plans():
             {"key": "corporate", "label": "Corporate", "fee_inr": 25100, "fee_usd": 300, "enabled": True},
             {"key": "international", "label": "International Delegates", "fee_inr": 0, "fee_usd": 100, "enabled": True},
         ]
-    return [{**p, "student_format": membership_student_format(p.get("key"), p)} for p in plans]
+    return [membership_plan_flags(p) for p in plans]
 
 
 # =================== MEMBERSHIP ID CONFIG ===================

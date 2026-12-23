@@ -3,10 +3,13 @@ set -Eeuo pipefail
 cd /var/www/idsea
 exec 9>/var/lock/idsea-student-deploy.lock
 flock -n 9
-old=3d197f2d6298d8e57df1b01aebbba778e49a50fa
+old=$(git rev-parse HEAD)
 new=$(git rev-parse --verify "$1^{commit}")
-test "$(git rev-parse HEAD)" = "$old" || { echo 'Unexpected running revision. Stopped.'; exit 1; }
-test "$(git rev-parse "$new^")" = "$old"
+case "$old" in
+ 3d197f2d6298d8e57df1b01aebbba778e49a50fa|b8e3e2fabf93812c09bcd365eb247d8833aaa27d) ;;
+ *) echo "Unexpected revision $old. Stopped before making changes."; exit 1 ;;
+esac
+test "$(git rev-parse "$new^")" = "b8e3e2fabf93812c09bcd365eb247d8833aaa27d"
 git diff --quiet HEAD -- backend/server.py frontend/src
 test -s frontend/build/index.html
 test ! -L frontend/build
@@ -24,6 +27,7 @@ cp frontend/.env "$stage/frontend/.env"
  CI=true ./node_modules/.bin/react-scripts test --watchAll=false --runInBand --runTestsByPath src/studentMembership.test.js
  BUILD_PATH=build-staging yarn build
  test -s build-staging/index.html
+ grep -Fq 'membership-identity' build-staging/static/js/*.js
  grep -Fq 'college-id-upload' build-staging/static/js/*.js
 )
 git diff --quiet HEAD -- backend/server.py frontend/src
@@ -50,7 +54,7 @@ supervisorctl restart idsea-backend
 ok=0
 for attempt in {1..15}; do
  if curl -fsS --max-time 6 "https://idsea.in/api/public/membership-plans?release=$new" |
- backend/venv/bin/python -c 'import json,sys; plans=json.load(sys.stdin); sys.exit(0 if any(p.get("student_format") is True for p in plans) else 1)'; then
+ backend/venv/bin/python -c 'import json,sys; plans=json.load(sys.stdin); sys.exit(0 if all(any(p.get(flag) is True for p in plans) for flag in ("student_format","international_format")) else 1)'; then
    ok=1
    break
  fi
@@ -65,4 +69,4 @@ curl -fsSL --max-time 30 "https://idsea.in/$asset" -o "$stage/live.js"
 cmp "$stage/live.js" "frontend/build/$asset"
 supervisorctl status idsea-backend | grep RUNNING
 trap - ERR INT TERM
-echo "IDSEA student update verified $new. Backup $stage"
+echo "IDSEA student and international update verified $new. Backup $stage"

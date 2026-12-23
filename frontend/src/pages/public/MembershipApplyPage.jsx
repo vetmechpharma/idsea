@@ -1,4 +1,4 @@
-import { isStudentPlan } from '../../studentMembership';
+import { isStudentPlan, isInternationalPlan, membershipFees } from '../../studentMembership';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
@@ -34,7 +34,6 @@ const STATE_DISTRICTS = {
   'Jharkhand': ['Bokaro','Chatra','Deoghar','Dhanbad','Dumka','East Singhbhum','Garhwa','Giridih','Godda','Gumla','Hazaribagh','Jamtara','Khunti','Koderma','Latehar','Lohardaga','Pakur','Palamu','Ramgarh','Ranchi','Sahebganj','Seraikela Kharsawan','Simdega','West Singhbhum'],
   'Chhattisgarh': ['Balod','Baloda Bazar','Balrampur','Bastar','Bemetara','Bijapur','Bilaspur','Dantewada','Dhamtari','Durg','Gariaband','Janjgir-Champa','Jashpur','Kabirdham','Kanker','Kondagaon','Korba','Koriya','Mahasamund','Mungeli','Narayanpur','Raigarh','Raipur','Rajnandgaon','Sukma','Surajpur','Surguja'],
 };
-const PREFIX_MAP = { academic: 'ACD', entrepreneur: 'ENT', corporate: 'COP', international: 'INT', student: 'STUD', students_membership: 'STUD' };
 const emptyAddr = { line1: '', line2: '', line3: '', state: '', district: '', pincode: '', country: '' };
 
 // Separate components to prevent remount on parent re-render
@@ -125,6 +124,7 @@ export default function MembershipApplyPage() {
   const [showTcModal, setShowTcModal] = useState(false);
   const fileInputRef = useRef(null);
   const idProofRef = useRef(null);
+  const phoneCountry = useRef('');
   const applicationSubmitting = useRef(false);
 
   const [form, setForm] = useState({
@@ -147,10 +147,23 @@ export default function MembershipApplyPage() {
     }).catch(() => {});
   }, []);
 
-  const isInternational = form.membership_type === 'international';
   const currentPlan = plans.find(p => p.key === form.membership_type);
+  const isInternational = isInternationalPlan(form.membership_type, currentPlan);
   const isStudent = isStudentPlan(form.membership_type, currentPlan);
   const isFarmer = (currentPlan?.form_profile || (form.membership_type==='farmer'?'farmer':'standard'))==='farmer';
+  const selectPlan = plan => {
+    const international = isInternationalPlan(plan.key, plan);
+    const restrictPrefix = isStudentPlan(plan.key, plan) || (plan.form_profile || plan.key) === 'farmer';
+    setForm(previous => {
+      const next = { ...previous, membership_type: plan.key };
+      if (restrictPrefix && !['Mr.', 'Mrs.', 'Ms.'].includes(previous.prefix)) next.prefix = 'Mr.';
+      if (international !== isInternational) {
+        const country = previous.phone ? phoneCountry.current : '';
+        next.permanent_address = { ...previous.permanent_address, country: international ? country : '' };
+      }
+      return next;
+    });
+  };
   const usdFee = Number(currentPlan?.fee_usd || 0);
   const inrFee = Number(currentPlan?.fee_inr || 0);
   const selectedCurrency = isInternational ? paymentCurrency : 'INR';
@@ -200,7 +213,7 @@ export default function MembershipApplyPage() {
     try {
       const formData = new FormData();
       formData.append('file', file);
-      const r = await axios.post(`${API}/public/upload-pdf`, formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+      const r = await axios.post(`${API}/public/membership-identity`, formData, { headers: { 'Content-Type': 'multipart/form-data' } });
       setForm(f => ({ ...f, identity_proof_url: r.data.file_url }));
     } catch (err) { setError(err.response?.data?.detail || 'Upload failed'); }
     setIdProofUploading(false);
@@ -231,7 +244,7 @@ export default function MembershipApplyPage() {
       if (!form.permanent_address?.state) missing.push('State');
       if (!form.permanent_address?.district) missing.push('District');
     }
-    if (!form.permanent_address?.pincode) missing.push('Pincode');
+    if (!form.permanent_address?.pincode) missing.push(isInternational ? 'Postal / ZIP Code' : 'Pincode');
     if (isStudent) {
       if (!form.year_of_study) missing.push('Year of Study');
       if (!form.graduation_year) missing.push('Graduation Year');
@@ -263,8 +276,16 @@ export default function MembershipApplyPage() {
     setLoading(true); setError('');
     try {
       const payload = { ...form, email: form.email.trim(), payment_status: 'pending', ...(isFarmer?{qualification:'',specialization:'',organization:'',farm_name:form.farm_name.trim()}:{farm_name:''}) };
+      if (!isInternational) {
+        payload.identity_proof_url = '';
+        payload.permanent_address = { ...form.permanent_address, country: 'India' };
+      } else {
+        payload.permanent_address = { ...form.permanent_address, district: '', line3: '' };
+        payload.contact_same_as_permanent = true;
+        payload.contact_address = { ...payload.permanent_address };
+      }
       if (!isStudent) Object.assign(payload, { year_of_study: '', graduation_year: '', enrollment_number: '', college_id_url: '' });
-      if (form.contact_same_as_permanent) payload.contact_address = { ...form.permanent_address };
+      if (payload.contact_same_as_permanent) payload.contact_address = { ...payload.permanent_address };
       if (isInternational) {
         payload.state = form.permanent_address?.state || '';
         payload.country = form.permanent_address?.country || form.country || '';
@@ -386,12 +407,9 @@ export default function MembershipApplyPage() {
           ) : (
             <div className="idsea-membership-cards idsea-membership-cards--apply" style={{ marginBottom: '28px' }} data-testid="plans-grid">
               {plans.map(plan => {
-                const prefix = PREFIX_MAP[plan.key] || 'MEM';
-                const isIntl = plan.key === 'international';
-                const planFee = isIntl ? plan.fee_usd : plan.fee_inr;
-                const sym = isIntl ? '$' : '\u20B9';
+                const isIntl = isInternationalPlan(plan.key, plan);
                 return (
-                  <div key={plan.key} onClick={() => setForm(f => ({ ...f, membership_type: plan.key, ...(((plan.form_profile || (plan.key==='farmer'?'farmer':'standard'))==='farmer'||isStudentPlan(plan.key, plan))&&!['Mr.','Mrs.','Ms.'].includes(f.prefix)?{prefix:'Mr.'}:{}) }))} data-testid={`membership-type-${plan.key}`} className="idsea-membership-card" style={{
+                  <div key={plan.key} onClick={() => selectPlan(plan)} data-testid={`membership-type-${plan.key}`} className="idsea-membership-card" style={{
                     background: 'white', borderRadius: '12px', padding: '20px', cursor: 'pointer',
                     border: form.membership_type === plan.key ? `2px solid ${isIntl ? '#1e40af' : '#1e7a4d'}` : '2px solid #e5e7eb',
                     boxShadow: form.membership_type === plan.key ? `0 4px 12px ${isIntl ? 'rgba(30,64,175,0.15)' : 'rgba(30,122,77,0.15)'}` : '0 2px 6px rgba(0,0,0,0.05)',
@@ -399,7 +417,7 @@ export default function MembershipApplyPage() {
                   }}>
                     {isIntl && <div style={{ position: 'absolute', top: '10px', right: '10px' }}><Globe size={16} style={{ color: '#1e40af' }} /></div>}
                     <div style={{ fontFamily: 'Poppins, sans-serif', fontWeight: 700, fontSize: '14px', color: '#111827', marginBottom: '4px' }}>{plan.label}</div>
-                    <div style={{ fontSize: '22px', fontWeight: 800, color: isIntl ? '#1e40af' : '#1e7a4d', fontFamily: 'Poppins, sans-serif', marginBottom: '4px' }}>{sym}{planFee.toLocaleString()}</div>
+                    <div style={{ fontSize: '22px', fontWeight: 800, color: isIntl ? '#1e40af' : '#1e7a4d', fontFamily: 'Poppins, sans-serif', marginBottom: '4px' }}>{membershipFees(plan)}</div>
                     <div style={{ fontSize: '12px', color: '#64748b', fontFamily: 'Inter, sans-serif', marginBottom: '12px' }}>{plan.description}</div>
                     {/* Validity Badge */}
                     <div className="idsea-membership-validity" style={{
@@ -454,8 +472,9 @@ export default function MembershipApplyPage() {
                 </div>
                 <div className="form-group" style={{ margin: 0 }}>
                   <label className="form-label">Phone *</label>
-                  <PhoneInput value={form.phone} onChange={(val) => setForm(f => ({ ...f, phone: val || '' }))}
+                  <PhoneInput key={isInternational ? 'international' : 'domestic'} value={form.phone} onChange={(val) => setForm(f => ({ ...f, phone: val || '' }))}
                     onCountryChange={(code) => {
+                      phoneCountry.current = countryNames[code] || '';
                       if (!isInternational || !code || !countryNames[code]) return;
                       const country = countryNames[code];
                       setForm(f => ({ ...f, country, permanent_address: { ...f.permanent_address, country } }));

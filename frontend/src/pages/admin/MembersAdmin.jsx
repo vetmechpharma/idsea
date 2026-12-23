@@ -1,4 +1,4 @@
-import { isStudentPlan } from '../../studentMembership';
+import { isStudentPlan, isInternationalPlan } from '../../studentMembership';
 import React, { useEffect, useState, useRef } from 'react';
 import axios from 'axios';
 import { Plus, Search, Edit, Trash2, Check, X, Download, Mail, Pause, RefreshCw, Eye, ChevronDown, ShieldCheck, RotateCcw, MessageCircle, Paperclip, RefreshCcw } from 'lucide-react';
@@ -23,7 +23,7 @@ const initForm = {
 export default function MembersAdmin() {
   const [membershipPlans, setMembershipPlans] = useState([]);
   useEffect(() => {
-    axios.get(`${API}/admin/membership-plans`).then(r => setMembershipPlans(r.data || [])).catch(() => {});
+    axios.get(`${API}/admin/membership-plans`, { headers: { Authorization: `Bearer ${localStorage.getItem('idsea_token')}` } }).then(r => setMembershipPlans(r.data || [])).catch(() => {});
   }, []);
   const planOptions = (current = '') => {
     const options = membershipPlans.map(p => ({ value: p.key, label: p.label || p.key }));
@@ -199,6 +199,16 @@ export default function MembersAdmin() {
     setVerifyLoading(false);
   };
 
+  const downloadIdentity = async member => {
+    try {
+      const result = await axios.get(`${API}/admin/members/${encodeURIComponent(member.id)}/identity-proof`, { headers, responseType: 'blob' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(result.data);
+      link.download = 'identity-proof.pdf';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    } catch { showToast('Unable to download identity proof'); }
+  };
   const studentMember = m => isStudentPlan(m.membership_type, membershipPlans.find(p => p.key === m.membership_type));
   const isStudentUnverified = (m) => {
     return studentMember(m) && (!m.college_id_url || !m.college_id_verified);
@@ -404,6 +414,12 @@ export default function MembersAdmin() {
                 ...((detailModal.application_form_profile==='farmer'||farmerProfile(detailModal.membership_type))?[['Farm Name',detailModal.farm_name||'Not provided']]:[['Qualification',detailModal.qualification],['Specialization',detailModal.specialization],['Organization',detailModal.organization]]),
                 ['Payment Status', detailModal.payment_status],
                 ['Joined', detailModal.join_date],
+                ...(isInternationalPlan(detailModal.membership_type, membershipPlans.find(p => p.key === detailModal.membership_type)) ? [
+                  ['Country', detailModal.permanent_address?.country || detailModal.country],
+                  ['Identity Proof', detailModal.identity_proof_url
+                    ? <button type="button" onClick={() => downloadIdentity(detailModal)}>Download ID PDF</button>
+                    : 'Not uploaded'],
+                ] : []),
                 ...(studentMember(detailModal) ? [
                   ['Year of Study', detailModal.year_of_study],
                   ['Graduation Year', detailModal.graduation_year],
