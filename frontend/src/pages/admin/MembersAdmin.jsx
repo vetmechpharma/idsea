@@ -1,3 +1,4 @@
+import { isStudentPlan } from '../../studentMembership';
 import React, { useEffect, useState, useRef } from 'react';
 import axios from 'axios';
 import { Plus, Search, Edit, Trash2, Check, X, Download, Mail, Pause, RefreshCw, Eye, ChevronDown, ShieldCheck, RotateCcw, MessageCircle, Paperclip, RefreshCcw } from 'lucide-react';
@@ -198,8 +199,9 @@ export default function MembersAdmin() {
     setVerifyLoading(false);
   };
 
+  const studentMember = m => isStudentPlan(m.membership_type, membershipPlans.find(p => p.key === m.membership_type));
   const isStudentUnverified = (m) => {
-    return ['student', 'students_membership'].includes(m.membership_type) && m.college_id_url && !m.college_id_verified;
+    return studentMember(m) && (!m.college_id_url || !m.college_id_verified);
   };
 
   const updateAddr = (which, key, val) => setForm(f => ({ ...f, [which]: { ...f[which], [key]: val } }));
@@ -327,9 +329,9 @@ export default function MembersAdmin() {
                           </div>
                         );
                       })()}
-                      {['student','students_membership'].includes(m.membership_type) && m.college_id_url && (
+                      {studentMember(m) && (
                         <div style={{ fontSize: '10px', marginTop: '2px', color: m.college_id_verified ? '#059669' : '#d97706', fontWeight: 600 }}>
-                          {m.college_id_verified ? 'ID Verified' : 'ID Pending'}
+                          {!m.college_id_url ? 'ID Missing' : m.college_id_verified ? 'ID Verified' : 'ID Pending'}
                         </div>
                       )}
                     </td>
@@ -351,7 +353,7 @@ export default function MembersAdmin() {
                         {m.status === 'approved' && (
                           <button onClick={() => { setChangeTypeModal(m); setNewType(m.membership_type); }} title="Change Type" data-testid={`change-type-${m.id}`} style={{ background: '#f3e8ff', color: '#6b21a8', border: 'none', padding: '5px', borderRadius: '6px', cursor: 'pointer' }}><RefreshCw size={14} /></button>
                         )}
-                        {['student','students_membership'].includes(m.membership_type) && m.college_id_url && !m.college_id_verified && (
+                        {studentMember(m) && m.college_id_url && !m.college_id_verified && (
                           <button onClick={() => setVerifyModal(m)} data-testid={`verify-id-${m.id}`} title="Verify College ID" style={{ background: '#faf5ff', color: '#7c3aed', border: '1px solid #e9d5ff', padding: '5px 8px', borderRadius: '6px', cursor: 'pointer', fontSize: '10px', fontWeight: 700, fontFamily: 'Poppins', display: 'flex', alignItems: 'center', gap: '3px' }}><ShieldCheck size={12} /> Verify ID</button>
                         )}
                         {['student','students_membership'].includes(m.membership_type) && (m.status === 'expired' || m.status === 'approved') && (
@@ -402,7 +404,7 @@ export default function MembersAdmin() {
                 ...((detailModal.application_form_profile==='farmer'||farmerProfile(detailModal.membership_type))?[['Farm Name',detailModal.farm_name||'Not provided']]:[['Qualification',detailModal.qualification],['Specialization',detailModal.specialization],['Organization',detailModal.organization]]),
                 ['Payment Status', detailModal.payment_status],
                 ['Joined', detailModal.join_date],
-                ...(['student','students_membership'].includes(detailModal.membership_type) ? [
+                ...(studentMember(detailModal) ? [
                   ['Year of Study', detailModal.year_of_study],
                   ['Graduation Year', detailModal.graduation_year],
                   ['Enrollment Number', detailModal.enrollment_number],
@@ -411,7 +413,7 @@ export default function MembersAdmin() {
                 ] : []),
               ].map(([l, v]) => v ? <div key={l} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 12px', background: '#f8fafc', borderRadius: '6px' }}><span style={{ color: '#6b7280' }}>{l}</span><strong style={{ color: '#111827', textTransform: 'capitalize' }}>{v}</strong></div> : null)}
             </div>
-            {['student','students_membership'].includes(detailModal.membership_type) && detailModal.college_id_url && (
+            {studentMember(detailModal) && detailModal.college_id_url && (
               <div style={{ marginTop: '12px', background: '#faf5ff', borderRadius: '10px', padding: '14px', border: '1px solid #e9d5ff' }}>
                 <div style={{ fontWeight: 700, fontSize: '13px', color: '#7c3aed', marginBottom: '8px' }}>College ID Card</div>
                 {detailModal.college_id_url.endsWith('.pdf') ? (

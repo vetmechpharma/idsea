@@ -1,3 +1,4 @@
+import { isStudentPlan } from '../../studentMembership';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
@@ -147,8 +148,8 @@ export default function MembershipApplyPage() {
   }, []);
 
   const isInternational = form.membership_type === 'international';
-  const isStudent = form.membership_type === 'student' || form.membership_type === 'students_membership';
   const currentPlan = plans.find(p => p.key === form.membership_type);
+  const isStudent = isStudentPlan(form.membership_type, currentPlan);
   const isFarmer = (currentPlan?.form_profile || (form.membership_type==='farmer'?'farmer':'standard'))==='farmer';
   const usdFee = Number(currentPlan?.fee_usd || 0);
   const inrFee = Number(currentPlan?.fee_inr || 0);
@@ -234,7 +235,7 @@ export default function MembershipApplyPage() {
     if (isStudent) {
       if (!form.year_of_study) missing.push('Year of Study');
       if (!form.graduation_year) missing.push('Graduation Year');
-      if (!form.enrollment_number) missing.push('Enrollment Number');
+      if (!form.enrollment_number.trim()) missing.push('Enrollment Number');
       if (!form.college_id_url) missing.push('College ID Card');
     }
 
@@ -262,6 +263,7 @@ export default function MembershipApplyPage() {
     setLoading(true); setError('');
     try {
       const payload = { ...form, email: form.email.trim(), payment_status: 'pending', ...(isFarmer?{qualification:'',specialization:'',organization:'',farm_name:form.farm_name.trim()}:{farm_name:''}) };
+      if (!isStudent) Object.assign(payload, { year_of_study: '', graduation_year: '', enrollment_number: '', college_id_url: '' });
       if (form.contact_same_as_permanent) payload.contact_address = { ...form.permanent_address };
       if (isInternational) {
         payload.state = form.permanent_address?.state || '';
@@ -389,7 +391,7 @@ export default function MembershipApplyPage() {
                 const planFee = isIntl ? plan.fee_usd : plan.fee_inr;
                 const sym = isIntl ? '$' : '\u20B9';
                 return (
-                  <div key={plan.key} onClick={() => setForm(f => ({ ...f, membership_type: plan.key, ...((plan.form_profile || (plan.key==='farmer'?'farmer':'standard'))==='farmer'&&!['Mr.','Mrs.','Ms.'].includes(f.prefix)?{prefix:'Mr.'}:{}) }))} data-testid={`membership-type-${plan.key}`} className="idsea-membership-card" style={{
+                  <div key={plan.key} onClick={() => setForm(f => ({ ...f, membership_type: plan.key, ...(((plan.form_profile || (plan.key==='farmer'?'farmer':'standard'))==='farmer'||isStudentPlan(plan.key, plan))&&!['Mr.','Mrs.','Ms.'].includes(f.prefix)?{prefix:'Mr.'}:{}) }))} data-testid={`membership-type-${plan.key}`} className="idsea-membership-card" style={{
                     background: 'white', borderRadius: '12px', padding: '20px', cursor: 'pointer',
                     border: form.membership_type === plan.key ? `2px solid ${isIntl ? '#1e40af' : '#1e7a4d'}` : '2px solid #e5e7eb',
                     boxShadow: form.membership_type === plan.key ? `0 4px 12px ${isIntl ? 'rgba(30,64,175,0.15)' : 'rgba(30,122,77,0.15)'}` : '0 2px 6px rgba(0,0,0,0.05)',
