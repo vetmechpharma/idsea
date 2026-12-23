@@ -1,163 +1,100 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import axios from 'axios';
+import { Link } from 'react-router-dom';
 import PublicNavbar from '../../components/public/PublicNavbar';
 import PublicFooter from '../../components/public/PublicFooter';
-import { Search, ArrowUpCircle, AlertTriangle, CheckCircle, Calendar, Award, User } from 'lucide-react';
+import PaymentPage from '../../components/PaymentPage';
+import MembershipApplyPage from './MembershipApplyPage';
+import { isInternationalPlan } from '../../studentMembership';
 
-const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
+const api = process.env.REACT_APP_BACKEND_URL + '/api/public/';
+const panel = {background:'white', border:'1px solid #dae6ef', borderRadius:16, padding:'clamp(16px,4vw,32px)', marginTop:16};
+const amount = n => Number(n).toLocaleString('en-IN');
 
 export default function MembershipUpgradePage() {
-  const [membershipId, setMembershipId] = useState('');
-  const [member, setMember] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [utr, setUtr] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const [access,setAccess] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('access') || '');
+  const [email,setEmail] = useState('');
+  const [member,setMember] = useState(null);
+  const [busy,setBusy] = useState(Boolean(access));
+  const [message,setMessage] = useState('');
+  const [currency,setCurrency] = useState('');
+  const [kind,setKind] = useState('');
+  const [utr,setUtr] = useState('');
+  const [settings,setSettings] = useState({});
+  const [refresh,setRefresh] = useState(0);
 
-  const lookup = async (e) => {
+  useEffect(() => {
+    if (!access) return;
+    window.history.replaceState(window.history.state,'',window.location.pathname);
+    let active = true;
+    axios.post(api+'membership-lookup',{access}).then(({data})=>{
+      if(active) setMember(data);
+    }).catch(()=>{if(active){setAccess('');setMember(null);setMessage('The link has expired or the plan is unavailable. Request a new link or contact IDSEA.');}})
+      .finally(()=>{if(active)setBusy(false);});
+    axios.get(api+'payment-settings').then(r=>{if(active)setSettings(r.data);}).catch(()=>{});
+    return ()=>{active=false;};
+  },[access,refresh]);
+
+  async function submit(e) {
     e.preventDefault();
-    if (!membershipId.trim()) return;
-    setLoading(true); setError(''); setMember(null);
+    if (busy) return;
+    setBusy(true);
     try {
-      const r = await axios.post(`${API}/public/membership-lookup`, { membership_id: membershipId.trim() });
-      setMember(r.data);
-    } catch (err) {
-      setError(err.response?.data?.detail || 'Membership not found');
-    }
-    setLoading(false);
-  };
-
-  const submitUpgrade = async () => {
-    if (!utr.trim()) { setError('Please enter transaction reference number'); return; }
-    setSubmitting(true); setError('');
-    try {
-      await axios.post(`${API}/public/membership-upgrade`, { member_id: member.id, utr_number: utr.trim() });
-      setSubmitted(true);
-    } catch (err) { setError(err.response?.data?.detail || 'Submission failed'); }
-    setSubmitting(false);
-  };
-
-  const formatDate = (iso) => {
-    if (!iso) return '-';
-    try { return new Date(iso).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }); }
-    catch { return iso; }
-  };
-
-  const daysLeft = member?.validity_end ? Math.ceil((new Date(member.validity_end) - new Date()) / 86400000) : null;
-  const isExpired = daysLeft !== null && daysLeft <= 0;
-  const isNearExpiry = daysLeft !== null && daysLeft > 0 && daysLeft <= 90;
-
-  return (
-    <div style={{ background: '#f8fafc', minHeight: '100vh' }}>
-      <PublicNavbar />
-      <div style={{ maxWidth: '640px', margin: '0 auto', padding: '160px 24px 80px' }}>
-        <div style={{ textAlign: 'center', marginBottom: '32px' }}>
-          <div style={{ width: '64px', height: '64px', borderRadius: '50%', background: '#eff6ff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', marginBottom: '16px' }}>
-            <ArrowUpCircle size={28} style={{ color: '#2563eb' }} />
-          </div>
-          <h1 style={{ fontFamily: 'Poppins, sans-serif', fontSize: '28px', fontWeight: 800, color: '#0c3c60', margin: '0 0 8px' }}>
-            Membership Upgrade
-          </h1>
-          <p style={{ fontSize: '14px', color: '#6b7280', fontFamily: 'Inter, sans-serif' }}>
-            Student members can upgrade to Academic (Lifetime) membership
-          </p>
-        </div>
-
-        {submitted ? (
-          <div style={{ background: 'white', borderRadius: '16px', padding: '40px 28px', textAlign: 'center', boxShadow: '0 4px 16px rgba(0,0,0,0.06)', border: '1px solid #d1fae5' }}>
-            <CheckCircle size={48} style={{ color: '#059669', margin: '0 auto 16px', display: 'block' }} />
-            <h2 style={{ fontFamily: 'Poppins', fontSize: '20px', fontWeight: 700, color: '#065f46', margin: '0 0 12px' }}>Upgrade Request Submitted</h2>
-            <p style={{ fontSize: '14px', color: '#4b5563', lineHeight: 1.6 }}>
-              Your upgrade request has been submitted successfully. Our admin team will review your payment and process the upgrade. You will receive a new Academic membership ID via email.
-            </p>
-          </div>
-        ) : (
-          <>
-            {/* Lookup Form */}
-            <div style={{ background: 'white', borderRadius: '16px', padding: '24px', boxShadow: '0 4px 16px rgba(0,0,0,0.06)', marginBottom: '20px' }}>
-              <form onSubmit={lookup} style={{ display: 'flex', gap: '10px' }}>
-                <div style={{ position: 'relative', flex: 1 }}>
-                  <Search size={16} style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)', color: '#9ca3af' }} />
-                  <input value={membershipId} onChange={e => setMembershipId(e.target.value)} placeholder="Enter your Membership ID (e.g., STUD/IDSEA/2026/000001)"
-                    style={{ width: '100%', padding: '12px 14px 12px 40px', border: '1px solid #e5e7eb', borderRadius: '10px', fontSize: '14px', fontFamily: 'Inter', outline: 'none' }}
-                    data-testid="upgrade-membership-id" />
-                </div>
-                <button type="submit" disabled={loading} className="btn-primary" data-testid="upgrade-lookup-btn" style={{ whiteSpace: 'nowrap' }}>
-                  {loading ? 'Looking up...' : 'Look Up'}
-                </button>
-              </form>
-            </div>
-
-            {error && <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '10px', padding: '12px 16px', marginBottom: '16px', color: '#dc2626', fontSize: '13px', fontWeight: 600 }}>{error}</div>}
-
-            {/* Member Info */}
-            {member && (
-              <div style={{ background: 'white', borderRadius: '16px', padding: '28px', boxShadow: '0 4px 16px rgba(0,0,0,0.06)', border: '1px solid #e5e7eb' }}>
-                <div style={{ display: 'flex', gap: '14px', alignItems: 'center', marginBottom: '20px', paddingBottom: '16px', borderBottom: '1px solid #f1f5f9' }}>
-                  <div style={{ width: '48px', height: '48px', borderRadius: '14px', background: '#eff6ff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    <User size={22} style={{ color: '#2563eb' }} />
-                  </div>
-                  <div>
-                    <div style={{ fontFamily: 'Poppins', fontWeight: 700, fontSize: '16px', color: '#111827' }}>{member.name}</div>
-                    <div style={{ fontSize: '12px', color: '#6b7280' }}>{member.email}</div>
-                  </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '20px' }}>
-                  <div style={{ background: '#f8fafc', borderRadius: '10px', padding: '12px' }}>
-                    <div style={{ fontSize: '11px', color: '#9ca3af', fontWeight: 600, marginBottom: '4px' }}>MEMBERSHIP ID</div>
-                    <div style={{ fontSize: '13px', fontWeight: 700, color: '#0c3c60', fontFamily: 'monospace' }}>{member.membership_id}</div>
-                  </div>
-                  <div style={{ background: '#f8fafc', borderRadius: '10px', padding: '12px' }}>
-                    <div style={{ fontSize: '11px', color: '#9ca3af', fontWeight: 600, marginBottom: '4px' }}>TYPE</div>
-                    <div style={{ fontSize: '13px', fontWeight: 700, color: '#7c3aed' }}>{member.membership_type}</div>
-                  </div>
-                  <div style={{ background: '#f8fafc', borderRadius: '10px', padding: '12px' }}>
-                    <div style={{ fontSize: '11px', color: '#9ca3af', fontWeight: 600, marginBottom: '4px' }}>STATUS</div>
-                    <div style={{ fontSize: '13px', fontWeight: 700, color: isExpired ? '#dc2626' : '#059669', textTransform: 'capitalize' }}>{member.status}</div>
-                  </div>
-                  {member.validity_end && (
-                    <div style={{ background: isExpired ? '#fef2f2' : isNearExpiry ? '#fffbeb' : '#f0fdf4', borderRadius: '10px', padding: '12px' }}>
-                      <div style={{ fontSize: '11px', color: '#9ca3af', fontWeight: 600, marginBottom: '4px' }}>VALID TILL</div>
-                      <div style={{ fontSize: '13px', fontWeight: 700, color: isExpired ? '#dc2626' : isNearExpiry ? '#d97706' : '#059669' }}>
-                        {formatDate(member.validity_end)} {daysLeft > 0 ? `(${daysLeft} days left)` : '(Expired)'}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {member.can_upgrade ? (
-                  <div style={{ background: '#eff6ff', borderRadius: '12px', padding: '20px', border: '1px solid #bfdbfe' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px' }}>
-                      <ArrowUpCircle size={18} style={{ color: '#2563eb' }} />
-                      <span style={{ fontFamily: 'Poppins', fontWeight: 700, fontSize: '15px', color: '#1e40af' }}>Upgrade to Academic (Lifetime)</span>
-                    </div>
-                    <p style={{ fontSize: '13px', color: '#4b5563', lineHeight: 1.6, marginBottom: '14px' }}>
-                      Pay the Academic membership fee and submit your transaction reference below. After admin verification, you'll receive a new Academic membership ID (lifetime, no expiry).
-                    </p>
-                    <div className="form-group" style={{ margin: '0 0 12px' }}>
-                      <label className="form-label">Transaction Reference / UTR Number *</label>
-                      <input value={utr} onChange={e => setUtr(e.target.value)} className="form-input" placeholder="Enter UTR or transaction reference" data-testid="upgrade-utr" />
-                    </div>
-                    <button onClick={submitUpgrade} disabled={submitting} className="btn-primary" style={{ width: '100%' }} data-testid="submit-upgrade-btn">
-                      <ArrowUpCircle size={14} /> {submitting ? 'Submitting...' : 'Submit Upgrade Request'}
-                    </button>
-                  </div>
-                ) : (
-                  <div style={{ background: '#f1f5f9', borderRadius: '10px', padding: '16px', textAlign: 'center' }}>
-                    <AlertTriangle size={20} style={{ color: '#d97706', margin: '0 auto 8px', display: 'block' }} />
-                    <p style={{ fontSize: '13px', color: '#6b7280' }}>
-                      {!member.is_student ? 'This membership is not a student membership. Only student memberships can be upgraded.' : 'This membership is not eligible for upgrade at this time.'}
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-          </>
-        )}
-      </div>
-      <PublicFooter />
-    </div>
-  );
+      const {data} = member ? await axios.post(api+'membership-upgrade',{access,kind,utr_number:utr})
+        : await axios.post(api+'member-access',{email});
+      setMessage(data.message);
+      if(member){setMember({...member,request_pending:true});setKind('');}
+    } catch(err){setMessage(String(err.response?.data?.detail || 'Please try again.'));}
+    finally{setBusy(false);}
+  }
+  if(member?.needs_details) return <MembershipApplyPage recovery={{member,access}} onCompleted={()=>{
+    setMessage('Application details saved for review.');setBusy(true);setMember(null);setRefresh(n=>n+1);
+  }}/>;
+  const plan=member?.plan;
+  const fees=plan ? [['INR',plan.fee_inr],['USD',isInternationalPlan(plan.key,plan) ? plan.fee_usd : 0]].filter(([,v])=>v>0) : [];
+  const target=kind==='upgrade'?member?.academic:plan;
+  const canPay=member && !member.event_billing && ['pending','rejected','failed'].includes(member.payment_status)
+    && ['pending','hold'].includes(member.status);
+  return <><PublicNavbar/><main style={{background:'#f5f9fc',minHeight:'85vh',padding:'180px 16px 60px',color:'#0c3c60'}}>
+    <div style={{maxWidth:700,margin:'auto'}}>
+      <h1>Manage membership</h1>
+      {message && <p role="status" style={panel}>{message}</p>}
+      {busy && <p role="status">Please wait…</p>}
+      {!member && !access && <form style={panel} onSubmit={submit}>
+        <p>Resume a payment, replace a document, renew your membership or upgrade from student membership.</p>
+        <label>Registered email<input required type="email" value={email} onChange={e=>setEmail(e.target.value)} className="form-input"/></label>
+        <button disabled={busy} style={{margin:'16px 0'}} className="btn-primary">Email my private link</button>
+        <p>New to IDSEA? <Link to="/apply">Apply for membership</Link></p>
+      </form>}
+      {member && <><section style={panel}>
+        <h2>{member.name}</h2><p>{plan.label} · {member.membership_id || 'Application'} · {member.status}</p>
+        <p>Payment · {member.payment_status?.replaceAll('_',' ')}</p>
+        {member.validity_end && <p>Valid through {new Date(member.validity_end).toLocaleDateString('en-IN')}</p>}
+        {member.event_billing && <p>Your membership fee is included in your event registration. Use the event page to resume any unpaid balance.</p>}
+        <button className="btn-secondary" onClick={()=>{setAccess('');setMember(null);setMessage('');setKind('');setCurrency('');setUtr('');}}>Close session</button>
+      </section>
+      {canPay && <section style={panel}><h2>Resume payment</h2>
+        {!fees.length && <p>Please contact IDSEA to confirm the fee.</p>}
+        {fees.map(([code,v])=><button key={code} className="btn-secondary" onClick={()=>setCurrency(code)} style={{marginRight:8}}>{code} {amount(v)}</button>)}
+        {currency && <PaymentPage key={currency} name={member.name} phone={member.phone} email={member.email}
+          memberId={member.id} membershipType={member.membership_type} purpose="membership" currency={currency}
+          isInternational={currency==='USD'} amount={Number(currency==='USD'?plan.fee_usd:plan.fee_inr)}
+          onSuccess={()=>{setCurrency('');setMember(null);setBusy(true);setRefresh(n=>n+1);}}/>}
+      </section>}
+      {member.request_pending ? <p style={panel}>Your request is awaiting administrator review.</p> :
+        (member.can_renew || member.can_upgrade) && <section style={panel}>
+          {member.can_upgrade && <button className="btn-secondary" onClick={()=>setKind('upgrade')}>Upgrade to {member.academic.label}</button>}
+          {member.can_renew && <button className="btn-secondary" onClick={()=>setKind('renewal')}>Renew for {plan.validity_months} months</button>}
+          {kind && (target.fee_inr>0 ? <form onSubmit={submit}>
+            <h3>{target.label} · ₹{amount(target.fee_inr)}</h3>
+            <p>Pay once using the IDSEA details below. An administrator will verify your reference before updating membership.</p>
+            {settings.upi_ids?.map(u=><p key={u.upi_id}>UPI · {u.upi_id}</p>)}
+            {settings.bank_accounts?.map(b=><p key={b.account_no}>{b.bank_name} · {b.holder_name} · {b.account_no} · IFSC {b.ifsc}</p>)}
+            {!settings.upi_ids?.length && !settings.bank_accounts?.length && <p>Contact IDSEA for payment instructions.</p>}
+            <label>Transaction reference / UTR<input className="form-input" required value={utr} onChange={e=>setUtr(e.target.value)}/></label>
+            <button className="btn-primary" disabled={busy || !utr.trim()}>Submit for verification</button>
+          </form> : <p>Contact IDSEA for a fee in your currency.</p>)}
+        </section>}
+      </>}
+    </div></main><PublicFooter/></>;
 }

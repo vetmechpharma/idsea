@@ -20,6 +20,19 @@ const initForm = {
   state: '', photo_url: '', membership_type: 'academic', payment_status: 'pending', membership_id: ''
 };
 
+function ProtectedCard({member}) {
+  const [src,setSrc]=useState('');
+  useEffect(()=>{
+    let active=true, url;
+    axios.get(API+'/admin/members/'+member.id+'/college-card',{responseType:'blob'}).then(({data})=>{
+      if(active){url=URL.createObjectURL(data);setSrc(url);}
+    }).catch(()=>{if(active)setSrc('error');});
+    return ()=>{active=false;if(url)URL.revokeObjectURL(url);};
+  },[member.id,member.college_id_url]);
+  if(!src || src==='error')return <p>{src?'Document unavailable':'Loading ID…'}</p>;
+  return <img src={src} alt="College ID" style={{maxWidth:'100%',maxHeight:360}}/>;
+}
+
 export default function MembersAdmin() {
   const [membershipPlans, setMembershipPlans] = useState([]);
   useEffect(() => {
@@ -31,6 +44,7 @@ export default function MembersAdmin() {
     return options;
   };
 
+  const [requests,setRequests]=useState([]);
   const [members, setMembers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -59,7 +73,22 @@ export default function MembersAdmin() {
   const headers = { Authorization: `Bearer ${token}` };
   const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(''), 3000); };
 
+  const reviewRequest = async (r,action) => {
+    if(!window.confirm(action==='approve'?'Confirm payment has been verified and update membership?':'Reject this request?'))return;
+    try{
+      const result=await axios.post(API+'/admin/upgrade-requests/'+r.id+'/'+action,{});
+      showToast(result.data.message);load();
+    }catch(e){showToast(e.response?.data?.detail || 'Review failed');}
+  };
+  const sendLink = async m => {
+    if(!window.confirm('Email a completion link to '+m.email+'? Existing documents will remain until replacement.'))return;
+    try{
+      await axios.put(API+'/admin/members/'+m.id+'/request-reupload-college-id',{});
+      showToast('Link emailed');load();
+    }catch(e){showToast(e.response?.data?.detail || 'Unable to email link');}
+  };
   const load = async () => {
+    axios.get(API+'/admin/upgrade-requests').then(r=>setRequests(r.data)).catch(()=>showToast('Could not load membership requests'));
     setLoading(true);
     const params = {};
     if (statusFilter !== 'all') params.status = statusFilter;
@@ -102,8 +131,8 @@ export default function MembersAdmin() {
         await axios.put(`${API}/admin/members/${editMember.id}`, payload, { headers });
         showToast('Member updated');
       } else {
-        await axios.post(`${API}/admin/members`, payload, { headers });
-        showToast('Member added');
+        const result = await axios.post(`${API}/admin/members`, payload, { headers });
+        showToast(result.data.message || 'Member added');
       }
       setShowModal(false); load();
     } catch (e) { showToast('Error: ' + (e.response?.data?.detail || 'Failed')); }
@@ -157,10 +186,10 @@ export default function MembersAdmin() {
   };
 
   const handleRegenerateCerts = async () => {
-    if (!window.confirm('Regenerate certificates for ALL approved members using the latest template and send via email?\n\nThis may take several minutes for 100+ members.')) return;
+    if (!window.confirm('Regenerate and email certificates for approved members matching this search and category?\n\nThis may take several minutes for 100+ members.')) return;
     setRegenLoading(true);
     try {
-      const r = await axios.post(`${API}/admin/members/regenerate-certificates`, { send_email: true }, { headers });
+      const r = await axios.post(`${API}/admin/members/regenerate-certificates`, { send_email: true, search, membership_type:typeFilter, status:statusFilter }, { headers });
       showToast(r.data.message || 'Certificate regeneration started');
     } catch (e) { showToast('Failed: ' + (e.response?.data?.detail || 'Error')); }
     setRegenLoading(false);
@@ -179,7 +208,7 @@ export default function MembersAdmin() {
     if (!verifyModal) return;
     setVerifyLoading(true);
     try {
-      await axios.put(`${API}/admin/members/${verifyModal.id}/verify-college-id`, {}, { headers });
+      await axios.put(`${API}/admin/members/${verifyModal.id}/verify-college-id`, {reference:verifyModal.college_id_url}, { headers });
       setMembers(prev => prev.map(m => m.id === verifyModal.id ? { ...m, college_id_verified: true } : m));
       showToast(`College ID verified for ${verifyModal.prefix ? verifyModal.prefix + ' ' : ''}${verifyModal.name}`);
       setVerifyModal(null);
@@ -192,7 +221,7 @@ export default function MembersAdmin() {
     setVerifyLoading(true);
     try {
       await axios.put(`${API}/admin/members/${verifyModal.id}/request-reupload-college-id`, {}, { headers });
-      setMembers(prev => prev.map(m => m.id === verifyModal.id ? { ...m, college_id_verified: false, college_id_url: '' } : m));
+      setMembers(prev => prev.map(m => m.id === verifyModal.id ? { ...m, replacement_pending: true } : m));
       showToast(`Re-upload requested for ${verifyModal.prefix ? verifyModal.prefix + ' ' : ''}${verifyModal.name}`);
       setVerifyModal(null);
     } catch (e) { showToast('Request failed: ' + (e.response?.data?.detail || 'Error')); }
@@ -211,6 +240,7 @@ export default function MembersAdmin() {
   };
   const studentMember = m => isStudentPlan(m.membership_type, membershipPlans.find(p => p.key === m.membership_type));
   const isStudentUnverified = (m) => {
+    if(m.replacement_pending || m.completion_required) return true;
     return studentMember(m) && (!m.college_id_url || !m.college_id_verified);
   };
 
@@ -245,6 +275,15 @@ export default function MembersAdmin() {
         <button onClick={openAdd} className="btn-primary" data-testid="add-member-btn"><Plus size={16} /> Add Member</button>
       </div>
 
+      {requests.length>0 && <section className="admin-card" style={{marginBottom:16}}>
+        <h3>Renewal and upgrade requests ({requests.length})</h3>
+        {requests.map(r=><div key={r.id} style={{display:'flex',flexWrap:'wrap',gap:10,alignItems:'center',padding:'12px 0',borderBottom:'1px solid #eee'}}>
+          <strong>{r.member_name}</strong><span>{r.old_membership_id} · {r.kind || 'upgrade'} · {r.new_type}</span>
+          <span>₹{r.amount || 'Check fee'} · UTR {r.utr_number}</span>
+          {r.status==='pending'?<><button className="btn-primary" onClick={()=>reviewRequest(r,'approve')}>Verify and approve</button>
+          <button className="btn-secondary" onClick={()=>reviewRequest(r,'reject')}>Reject</button></>:<span>Processing · check payment before retrying</span>}
+        </div>)}
+      </section>}
       {/* Filters */}
       <div className="admin-card" style={{ marginBottom: '20px' }}>
         <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -268,9 +307,9 @@ export default function MembersAdmin() {
             {planOptions(typeFilter).map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
           </select>
           <div style={{ display: 'flex', gap: '6px' }}>
-            <button onClick={() => { axios.get(`${API}/admin/members/export/excel`, { params: { ...(statusFilter !== 'all' && { status: statusFilter }), ...(typeFilter !== 'all' && { membership_type: typeFilter }) }, responseType: 'blob', headers }).then(r => { const url = URL.createObjectURL(r.data); const a = document.createElement('a'); a.href = url; a.download = 'IDSEA_Members.xlsx'; a.click(); URL.revokeObjectURL(url); }); }}
+            <button onClick={() => { axios.get(`${API}/admin/members/export/excel`, { params: { search, ...(statusFilter !== 'all' && { status: statusFilter }), ...(typeFilter !== 'all' && { membership_type: typeFilter }) }, responseType: 'blob', headers }).then(r => { const url = URL.createObjectURL(r.data); const a = document.createElement('a'); a.href = url; a.download = 'IDSEA_Members.xlsx'; a.click(); URL.revokeObjectURL(url); }); }}
               className="btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', padding: '6px 12px' }} data-testid="export-excel-btn"><Download size={14} /> Excel</button>
-            <button onClick={() => { axios.get(`${API}/admin/members/export/pdf`, { params: { ...(statusFilter !== 'all' && { status: statusFilter }), ...(typeFilter !== 'all' && { membership_type: typeFilter }) }, responseType: 'blob', headers }).then(r => { const url = URL.createObjectURL(r.data); const a = document.createElement('a'); a.href = url; a.download = 'IDSEA_Members.pdf'; a.click(); URL.revokeObjectURL(url); }); }}
+            <button onClick={() => { axios.get(`${API}/admin/members/export/pdf`, { params: { search, ...(statusFilter !== 'all' && { status: statusFilter }), ...(typeFilter !== 'all' && { membership_type: typeFilter }) }, responseType: 'blob', headers }).then(r => { const url = URL.createObjectURL(r.data); const a = document.createElement('a'); a.href = url; a.download = 'IDSEA_Members.pdf'; a.click(); URL.revokeObjectURL(url); }); }}
               className="btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', padding: '6px 12px' }} data-testid="export-pdf-btn"><Download size={14} /> PDF</button>
             <button onClick={handleRegenerateCerts} disabled={regenLoading} data-testid="regen-certs-btn"
               className="btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', padding: '6px 12px', color: '#7c3aed', borderColor: '#e9d5ff' }}>
@@ -341,7 +380,7 @@ export default function MembersAdmin() {
                       })()}
                       {studentMember(m) && (
                         <div style={{ fontSize: '10px', marginTop: '2px', color: m.college_id_verified ? '#059669' : '#d97706', fontWeight: 600 }}>
-                          {!m.college_id_url ? 'ID Missing' : m.college_id_verified ? 'ID Verified' : 'ID Pending'}
+                          {!m.college_id_url ? 'ID Missing' : m.replacement_pending ? 'Replacement requested' : m.college_id_verified ? 'ID Verified' : 'ID Pending'}
                         </div>
                       )}
                     </td>
@@ -350,7 +389,7 @@ export default function MembersAdmin() {
                         <button onClick={()=>setPrintJob({mode:'single',members:[m]})} title="Print address envelope" aria-label={`Print address for ${m.name}`} style={{background:'#f0f9ff',color:'#0c3c60',border:'none',padding:5,borderRadius:6,cursor:'pointer'}}><Printer size={14}/></button>
                         <button onClick={() => setDetailModal(m)} title="View" data-testid={`view-member-${m.id}`} style={{ background: '#f0f9ff', color: '#0c3c60', border: 'none', padding: '5px', borderRadius: '6px', cursor: 'pointer' }}><Eye size={14} /></button>
                         {(m.status === 'pending' || m.status === 'hold') && (
-                          <button onClick={() => { if (isStudentUnverified(m)) { showToast('Verify student college ID before approving'); return; } handleAction(m.id, 'approve'); }} data-testid={`approve-${m.id}`} title={isStudentUnverified(m) ? 'Verify college ID first' : 'Approve'} style={{ background: isStudentUnverified(m) ? '#f3f4f6' : '#d1fae5', color: isStudentUnverified(m) ? '#9ca3af' : '#065f46', border: 'none', padding: '5px 8px', borderRadius: '6px', cursor: isStudentUnverified(m) ? 'not-allowed' : 'pointer', fontSize: '11px', fontWeight: 700, fontFamily: 'Poppins', opacity: isStudentUnverified(m) ? 0.6 : 1 }}><Check size={13} /></button>
+                          <button onClick={() => { if (isStudentUnverified(m)) { showToast('Complete document review before approving'); return; } handleAction(m.id, 'approve'); }} data-testid={`approve-${m.id}`} title={isStudentUnverified(m) ? 'Complete document review first' : 'Approve'} style={{ background: isStudentUnverified(m) ? '#f3f4f6' : '#d1fae5', color: isStudentUnverified(m) ? '#9ca3af' : '#065f46', border: 'none', padding: '5px 8px', borderRadius: '6px', cursor: isStudentUnverified(m) ? 'not-allowed' : 'pointer', fontSize: '11px', fontWeight: 700, fontFamily: 'Poppins', opacity: isStudentUnverified(m) ? 0.6 : 1 }}><Check size={13} /></button>
                         )}
                         {(m.status === 'pending' || m.status === 'hold') && (
                           <button onClick={() => handleAction(m.id, 'reject')} data-testid={`reject-${m.id}`} title="Reject" style={{ background: '#fee2e2', color: '#991b1b', border: 'none', padding: '5px 8px', borderRadius: '6px', cursor: 'pointer', fontSize: '11px', fontWeight: 700, fontFamily: 'Poppins' }}><X size={13} /></button>
@@ -363,12 +402,13 @@ export default function MembersAdmin() {
                         {m.status === 'approved' && (
                           <button onClick={() => { setChangeTypeModal(m); setNewType(m.membership_type); }} title="Change Type" data-testid={`change-type-${m.id}`} style={{ background: '#f3e8ff', color: '#6b21a8', border: 'none', padding: '5px', borderRadius: '6px', cursor: 'pointer' }}><RefreshCw size={14} /></button>
                         )}
-                        {studentMember(m) && m.college_id_url && !m.college_id_verified && (
+                        {studentMember(m) && !m.replacement_pending && m.college_id_url && !m.college_id_verified && (
                           <button onClick={() => setVerifyModal(m)} data-testid={`verify-id-${m.id}`} title="Verify College ID" style={{ background: '#faf5ff', color: '#7c3aed', border: '1px solid #e9d5ff', padding: '5px 8px', borderRadius: '6px', cursor: 'pointer', fontSize: '10px', fontWeight: 700, fontFamily: 'Poppins', display: 'flex', alignItems: 'center', gap: '3px' }}><ShieldCheck size={12} /> Verify ID</button>
                         )}
-                        {['student','students_membership'].includes(m.membership_type) && (m.status === 'expired' || m.status === 'approved') && (
-                          <button onClick={async () => { if (!window.confirm(`Upgrade ${m.prefix ? m.prefix + ' ' : ''}${m.name} to Academic membership?`)) return; await axios.post(`${API}/admin/members/${m.id}/upgrade`, { new_type: 'academic' }, { headers: { Authorization: `Bearer ${token}` } }); load(); }} title="Upgrade to Academic" style={{ background: '#eff6ff', color: '#1e40af', border: 'none', padding: '5px 8px', borderRadius: '6px', cursor: 'pointer', fontSize: '10px', fontWeight: 700, fontFamily: 'Poppins' }}>Upgrade</button>
-                        )}
+                        {(m.status==='pending' || studentMember(m) || m.completion_required || m.identity_proof_url || isInternationalPlan(m.membership_type,membershipPlans.find(p=>p.key===m.membership_type))) &&
+                          <button className="btn-secondary" onClick={()=>sendLink(m)}>{m.replacement_pending?'Resend link':'Complete / replace ID'}</button>}
+                        {studentMember(m) && ['approved','expired'].includes(m.status) &&
+                          <a href="/upgrade" target="_blank" rel="noreferrer">Upgrade portal</a>}
                         <button onClick={() => handleDelete(m.id)} title="Delete" style={{ background: '#fee2e2', color: '#991b1b', border: 'none', padding: '5px', borderRadius: '6px', cursor: 'pointer' }}><Trash2 size={14} /></button>
                       </div>
                     </td>
@@ -432,7 +472,7 @@ export default function MembersAdmin() {
             {studentMember(detailModal) && detailModal.college_id_url && (
               <div style={{ marginTop: '12px', background: '#faf5ff', borderRadius: '10px', padding: '14px', border: '1px solid #e9d5ff' }}>
                 <div style={{ fontWeight: 700, fontSize: '13px', color: '#7c3aed', marginBottom: '8px' }}>College ID Card</div>
-                {detailModal.college_id_url.endsWith('.pdf') ? (
+                {detailModal.college_id_url.startsWith('card:') ? <ProtectedCard member={detailModal}/> : detailModal.college_id_url.endsWith('.pdf') ? (
                   <a href={detailModal.college_id_url.startsWith('/api') ? `${API.replace('/api', '')}${detailModal.college_id_url}` : detailModal.college_id_url} target="_blank" rel="noreferrer" style={{ color: '#7c3aed', fontSize: '13px', fontWeight: 600 }}>View PDF</a>
                 ) : (
                   <img src={detailModal.college_id_url.startsWith('/api') ? `${API.replace('/api', '')}${detailModal.college_id_url}` : detailModal.college_id_url} alt="College ID" style={{ maxWidth: '100%', maxHeight: '200px', borderRadius: '8px', objectFit: 'contain' }} />
@@ -506,7 +546,7 @@ export default function MembersAdmin() {
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '12px' }}>
               <div className="form-group" style={{ margin: 0 }}><label className="form-label">Membership Type</label>
-                <select value={form.membership_type} onChange={e => setForm({ ...form, membership_type: e.target.value, ...(farmerProfile(e.target.value)&&!['Mr.','Mrs.','Ms.'].includes(form.prefix)?{prefix:'Mr.'}:{}) })} className="form-select">
+                <select disabled={Boolean(editMember)} title="Use Change Type for existing members" value={form.membership_type} onChange={e => setForm({ ...form, membership_type: e.target.value, ...(farmerProfile(e.target.value)&&!['Mr.','Mrs.','Ms.'].includes(form.prefix)?{prefix:'Mr.'}:{}) })} className="form-select">
                   {planOptions(form.membership_type).map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
                 </select>
               </div>
@@ -522,8 +562,8 @@ export default function MembersAdmin() {
               <div style={{ marginTop: '12px' }}>
                 <div className="form-group" style={{ margin: 0 }}>
                   <label className="form-label">Membership ID</label>
-                  <input value={form.membership_id} onChange={e => setForm({ ...form, membership_id: e.target.value })} className="form-input" placeholder="ACD/IDSEA/0001" data-testid="member-id-input" />
-                  <span style={{ fontSize: '11px', color: '#9ca3af', marginTop: '2px', display: 'block' }}>Edit only to fix ID numbering. Format: PREFIX/IDSEA/SERIAL</span>
+                  <input value={form.membership_id} readOnly className="form-input" placeholder="ACD/IDSEA/0001" data-testid="member-id-input" />
+                  <span style={{ fontSize: '11px', color: '#9ca3af', marginTop: '2px', display: 'block' }}>Membership IDs are assigned automatically.</span>
                 </div>
               </div>
             )}
@@ -679,7 +719,7 @@ export default function MembersAdmin() {
             <div style={{ background: '#faf5ff', borderRadius: '10px', padding: '16px', border: '1px solid #e9d5ff', marginBottom: '16px' }}>
               <div style={{ fontWeight: 700, fontSize: '13px', color: '#7c3aed', marginBottom: '10px' }}>Uploaded College ID</div>
               {verifyModal.college_id_url ? (
-                verifyModal.college_id_url.endsWith('.pdf') ? (
+                verifyModal.college_id_url.startsWith('card:') ? <ProtectedCard member={verifyModal}/> : verifyModal.college_id_url.endsWith('.pdf') ? (
                   <a href={verifyModal.college_id_url.startsWith('/api') ? `${API.replace('/api', '')}${verifyModal.college_id_url}` : verifyModal.college_id_url} target="_blank" rel="noreferrer" style={{ color: '#7c3aed', fontSize: '13px', fontWeight: 600, textDecoration: 'underline' }}>View PDF Document</a>
                 ) : (
                   <img src={verifyModal.college_id_url.startsWith('/api') ? `${API.replace('/api', '')}${verifyModal.college_id_url}` : verifyModal.college_id_url} alt="College ID" data-testid="verify-modal-college-id-img" style={{ width: '100%', maxHeight: '300px', borderRadius: '8px', objectFit: 'contain', background: 'white', border: '1px solid #e5e7eb' }} />

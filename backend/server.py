@@ -941,7 +941,7 @@ def generate_registration_pdf(member: dict) -> bytes:
         ["Organization", member.get("organization", "")],
         ["Country", member.get("country", "India")],
     ]
-    if member.get("application_form_profile")=="farmer" or (not member.get("application_form_profile") and member.get("membership_type")=="farmer"):
+    if member.get("application_form_profile")=="farmer" or (not member.get("application_form_profile") and membership_key_family(member.get("membership_type"))=="farmer"):
         personal_data=[row for row in personal_data if row[0] not in ("Qualification","Specialization","Organization")]
         personal_data.insert(3,["Farm Name",member.get("farm_name") or "Not provided"])
     t = Table(personal_data, colWidths=[140, 370])
@@ -1146,7 +1146,7 @@ async def batch_event_notification(event: dict, membership_type_filter: str = "a
     """Send event notification in batches of 50 every 30 mins"""
     query = {"status": "approved"}
     if membership_type_filter and membership_type_filter not in ("all", ""):
-        query["membership_type"] = membership_type_filter
+        query["membership_type"] = await membership_filter_value(membership_type_filter)
 
     members = await db.members.find(query, {"_id": 0}).to_list(10000)
     members_with_email = [m for m in members if m.get("email")]
@@ -1424,14 +1424,54 @@ async def membership_filter_value(value):
     return {"$in":list(dict.fromkeys([target["key"]]+[k for k in keys if isinstance(k,str) and (resolve_membership_plan(k,plans) or {}).get("key")==target["key"]]))}
 
 def membership_student_format(value,plan=None):
-    return membership_key_family(value)=="student" or membership_key_family((plan or {}).get("label"))=="student"
+    return any(membership_key_family(k)=="student" for k in (value,(plan or {}).get("key"),(plan or {}).get("label")))
 
 def international_plan(plan):
     return any(membership_key_family(plan.get(field)) == "international" for field in ("key", "label"))
 
 
+async def enabled_plan(key):
+    plan = resolve_membership_plan(key, await public_get_membership_plans())
+    if not plan:
+        raise HTTPException(400, "Membership plan unavailable or ambiguous")
+    return plan
+
+
+async def member_keys(key):
+    value = await membership_filter_value(key)
+    keys = value["$in"] if isinstance(value, dict) else [value]
+    plans = await membership_catalogue_all()
+    target = resolve_membership_plan(key,plans)
+    if target:
+        known = await db.certificate_templates.distinct("linked_membership_types")
+        known += await db.certificate_templates.distinct("linked_membership_type")
+        keys += [k for k in known if isinstance(k,str) and resolve_membership_plan(k,plans)==target]
+    return list(dict.fromkeys(keys))
+
+
+async def member_template(key):
+    keys = await member_keys(key)
+    for match in (key, {"$in": keys}):
+        template = await db.certificate_templates.find_one({"$or":[{"linked_membership_types":match},{"linked_membership_type":match}]},{"_id":0})
+        if template:
+            return template
+    return None
+
+
+def member_search(query, text):
+    if text and text.strip():
+        query["$or"] = [{field: {"$regex": re.escape(text.strip()), "$options": "i"}}
+                        for field in ("name", "email", "phone", "membership_id", "organization")]
+    return query
+
+
+async def record_member_action(admin, action, member_id):
+    await db.membership_audit.insert_one({"actor": admin.get("id"), "action": action,
+                                           "member_id": member_id, "created_at": now_iso()})
+
+
 def membership_plan_flags(plan):
-    return {**plan, "student_format": membership_student_format(plan.get("key"), plan),
+    return {**plan, "membership_services":2, "form_profile": membership_form_profile(plan), "student_format": membership_student_format(plan.get("key"), plan),
             "international_format": international_plan(plan)}
 
 
@@ -1448,7 +1488,7 @@ def validate_student_application(data):
     )):
         raise HTTPException(400, "Year of study, graduation year and enrollment number are required")
     url = data.college_id_url or ""
-    if not re.fullmatch(r"/api/uploads/college_id_[0-9a-f]{12}\.webp", url) or not (UPLOAD_DIR / Path(url).name).is_file():
+    if not re.fullmatch(r"card:[0-9a-f]{32}",url):
         raise HTTPException(400, "Please upload your college ID card")
 
 
@@ -1489,11 +1529,11 @@ async def get_public_members(
             {"organization": {"$regex": search, "$options": "i"}},
             {"specialization": {"$regex": search, "$options": "i"}}
         ]
-    members = await db.members.find(query, {
-        "_id": 0, "phone": 0, "address": 0, "college_id_url": 0,
-        "college_id_verified": 0, "enrollment_number": 0,
-        "year_of_study": 0, "graduation_year": 0, "identity_proof_url": 0,
-    }).to_list(500)
+    public_fields = {key: 1 for key in ("prefix", "name", "membership_type", "membership_id",
+        "photo_url", "qualification", "organization", "state", "specialization")}
+    members = await db.members.find(query, {**public_fields, "_id": 0}).to_list(None)
+    for member in members:
+        member["id"] = member.get("membership_id")
     plans=await membership_catalogue_all()
     for member in members:
         plan=resolve_membership_plan(member.get("membership_type"),plans)
@@ -1506,7 +1546,7 @@ async def get_public_members(
 
 def membership_form_profile(plan):
     # Compatibility for existing farmer plan; explicit configuration wins.
-    return plan.get("form_profile") or ("farmer" if plan.get("key")=="farmer" else "standard")
+    return plan.get("form_profile") or ("farmer" if membership_key_family(plan.get("key"))=="farmer" else "standard")
 
 @api_router.post("/public/membership-identity")
 async def upload_membership_identity(file: UploadFile = File(...)):
@@ -1525,6 +1565,7 @@ async def upload_membership_identity(file: UploadFile = File(...)):
 
 @api_router.get("/admin/members/{member_id}/identity-proof")
 async def download_membership_identity(member_id: str, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     member = await db.members.find_one({"id": member_id}, {"identity_proof_url": 1})
     ref = (member or {}).get("identity_proof_url") or ""
     if ref.startswith("private:"):
@@ -1537,6 +1578,25 @@ async def download_membership_identity(member_id: str, admin=Depends(get_current
         if path.is_file():
             return FileResponse(path, filename="identity-proof.pdf", headers={"Cache-Control": "private, no-store"})
     raise HTTPException(404, "Identity proof unavailable")
+
+
+async def claim_student_card(ref, member_id):
+    result = await db.membership_identity_docs.update_one({"_id":ref[5:],"kind":"college","member_id":{"$exists":False},
+        "expires_at":{"$gt":datetime.now(timezone.utc)}},{"$set":{"member_id":member_id},"$unset":{"expires_at":""}})
+    if not result.matched_count:
+        raise HTTPException(409,"Please upload a fresh student ID")
+
+
+@api_router.get("/admin/members/{member_id}/college-card")
+async def member_card(member_id: str, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
+    member = await db.members.find_one({"id":member_id},{"college_id_url":1})
+    ref = (member or {}).get("college_id_url") or ""
+    if ref.startswith("card:"):
+        doc=await db.membership_identity_docs.find_one({"_id":ref[5:],"kind":"college","member_id":member_id})
+        if doc:
+            return Response(content=bytes(doc["content"]),media_type="image/webp",headers={"Cache-Control":"private, no-store"})
+    raise HTTPException(404,"No private card")
 
 
 @api_router.post("/public/members/apply")
@@ -1573,7 +1633,8 @@ async def apply_membership(data: MemberCreate, background_tasks: BackgroundTasks
         data.organization=""
     else:
         data.farm_name=""
-    existing = await db.members.find_one({"email": data.email})
+    data.email=data.email.strip().lower()
+    existing = await db.members.find_one({"email":re.compile("^"+re.escape(data.email)+"$",re.I)})
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
     member = Member(**{**data.model_dump(), "payment_status": "pending", "application_form_profile":profile})
@@ -1581,9 +1642,13 @@ async def apply_membership(data: MemberCreate, background_tasks: BackgroundTasks
     # Derive state from permanent_address for backward compat
     if data.permanent_address and data.permanent_address.get("state"):
         member.state = data.permanent_address["state"]
+    if membership_student_format(data.membership_type,plan):
+        await claim_student_card(data.college_id_url,member.id)
+    else:
+        member.college_id_url=""
     if international_plan(plan):
         claim = await db.membership_identity_docs.update_one(
-            {"_id": data.identity_proof_url[8:], "member_id": {"$exists": False},
+            {"_id": data.identity_proof_url[8:], "kind":{"$ne":"college"}, "member_id": {"$exists": False},
              "expires_at": {"$gt": datetime.now(timezone.utc)}},
             {"$set": {"member_id": member.id}, "$unset": {"expires_at": ""}})
         if not claim.matched_count:
@@ -1591,9 +1656,9 @@ async def apply_membership(data: MemberCreate, background_tasks: BackgroundTasks
     try:
         await db.members.insert_one(member.model_dump())
     except Exception:
-        if international_plan(plan) and not await db.members.find_one({"id": member.id}, {"_id": 1}):
+        if (international_plan(plan) or member.college_id_url) and not await db.members.find_one({"id": member.id}, {"_id": 1}):
             await db.membership_identity_docs.update_one(
-                {"_id": data.identity_proof_url[8:], "member_id": member.id},
+                {"member_id":member.id},
                 {"$unset": {"member_id": ""}, "$set": {"expires_at": datetime.now(timezone.utc) + timedelta(days=1)}})
         raise
 
@@ -1679,12 +1744,13 @@ async def public_upload_college_id(file: UploadFile = File(...)):
         # Convert to RGB if needed (RGBA/P modes can't save as WebP directly)
         if img.mode in ('RGBA', 'P', 'LA'):
             img = img.convert('RGB')
-        webp_name = f"college_id_{uuid.uuid4().hex[:12]}.webp"
-        webp_path = UPLOAD_DIR / webp_name
-        img.save(str(webp_path), format='WEBP', quality=70, optimize=True)
-        final_size = webp_path.stat().st_size
-        logging.info(f"College ID upload: {len(content)} bytes -> {final_size} bytes (WebP)")
-        return {"file_url": f"/api/uploads/{webp_name}"}
+        buffer=io.BytesIO()
+        img.save(buffer,format="WEBP",quality=70,optimize=True)
+        token=uuid.uuid4().hex
+        await db.membership_identity_docs.create_index("expires_at",expireAfterSeconds=0)
+        await db.membership_identity_docs.insert_one({"_id":token,"kind":"college","content":buffer.getvalue(),
+            "expires_at":datetime.now(timezone.utc)+timedelta(days=1)})
+        return {"file_url":"card:"+token}
     except HTTPException:
         raise
     except Exception as e:
@@ -2290,18 +2356,14 @@ async def admin_get_members(
     search: Optional[str] = None,
     admin=Depends(get_current_admin)
 ):
+    check_permission(admin,"members")
     query: dict = {}
     if status and status != "all":
         query["status"] = status
     if membership_type and membership_type != "all":
         query["membership_type"] = await membership_filter_value(membership_type)
-    if search:
-        query["$or"] = [
-            {"name": {"$regex": search, "$options": "i"}},
-            {"email": {"$regex": search, "$options": "i"}},
-            {"organization": {"$regex": search, "$options": "i"}}
-        ]
-    members=await db.members.find(query, {"_id": 0}).to_list(1000)
+    member_search(query, search)
+    members=await db.members.find(query, {"_id": 0}).to_list(None)
     plans=await membership_catalogue_all()
     for member in members:
         plan=resolve_membership_plan(member.get("membership_type"),plans)
@@ -2309,8 +2371,19 @@ async def admin_get_members(
     return members
 
 
+@api_router.get("/admin/members/search")
+async def admin_search_members(q: str = "", admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
+    if len(q) < 2:
+        return []
+    query = {"name": {"$regex": q, "$options": "i"}, "status": "approved"}
+    members = await db.members.find(query, {"_id": 0, "id": 1, "name": 1, "qualification": 1, "organization": 1, "email": 1, "phone": 1, "photo_url": 1}).limit(15).to_list(15)
+    return members
+
+
 @api_router.get("/admin/members/{member_id}")
 async def admin_get_member(member_id: str, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     member = await db.members.find_one({"id": member_id}, {"_id": 0})
     if not member:
         raise HTTPException(status_code=404, detail="Member not found")
@@ -2318,12 +2391,10 @@ async def admin_get_member(member_id: str, admin=Depends(get_current_admin)):
 
 
 async def membership_validity_fields(mtype: str, start=None):
-    plan = await db.membership_plans.find_one({"key": mtype}, {"_id": 0})
-    if plan is None and mtype in ("student", "students_membership"):
-        plan = await db.membership_plans.find_one({"key": {"$in": ["student", "students_membership"]}}, {"_id": 0})
-    months = int((plan or {}).get("validity_months", 0) or 0)
-    if mtype in ("student", "students_membership") and not months:
-        months = 12
+    plan = resolve_membership_plan(mtype, await membership_catalogue_all())
+    months = int((plan or {}).get("validity_months") or 0)
+    if not plan and membership_student_format(mtype):
+        raise HTTPException(409, "Configure the student plan validity before approval")
     if months <= 0:
         return {"validity_start": "", "validity_end": ""}
     from dateutil.relativedelta import relativedelta
@@ -2333,10 +2404,19 @@ async def membership_validity_fields(mtype: str, start=None):
 
 @api_router.post("/admin/members")
 async def admin_create_member(data: MemberCreate, admin=Depends(get_current_admin)):
-    existing = await db.members.find_one({"email": data.email})
+    check_permission(admin,"members")
+    data.email=data.email.strip().lower()
+    existing = await db.members.find_one({"email":re.compile("^"+re.escape(data.email)+"$",re.I)})
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
-    member = Member(**data.model_dump(), status="approved")
+    plan = await enabled_plan(data.membership_type)
+    data.membership_type = plan["key"]
+    if membership_student_format(plan["key"], plan) or international_plan(plan):
+        member = Member(**data.model_dump(), status="pending", application_form_profile=membership_form_profile(plan))
+        member.join_date = now_iso()[:10]
+        await db.members.insert_one({**member.model_dump(),"completion_required":True})
+        return {"id": member.id, "status": "pending", "message": "Pending document review. Use Send completion link."}
+    member = Member(**data.model_dump(), status="approved", application_form_profile=membership_form_profile(plan))
     validity = await membership_validity_fields(data.membership_type)
     member.validity_start = validity["validity_start"]
     member.validity_end = validity["validity_end"]
@@ -2350,12 +2430,21 @@ async def admin_create_member(data: MemberCreate, admin=Depends(get_current_admi
 
 @api_router.put("/admin/members/{member_id}")
 async def admin_update_member(member_id: str, data: MemberUpdate, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     update_data = {k: v for k, v in data.model_dump().items() if v is not None}
     existing = await db.members.find_one({"id": member_id})
     if not existing:
         raise HTTPException(404, "Member not found")
-    if update_data.get("membership_type") and update_data["membership_type"] != existing.get("membership_type") and existing.get("status") == "approved":
-        update_data.update(await membership_validity_fields(update_data["membership_type"]))
+    if update_data.get("email") and update_data["email"]!=existing.get("email"):
+        email=update_data["email"].strip().lower()
+        if await db.members.find_one({"id":{"$ne":member_id},"email":re.compile("^"+re.escape(email)+"$",re.I)}):
+            raise HTTPException(409,"Email already registered")
+        update_data["email"]=email
+    for protected in ("status", "membership_id", "college_id_url", "college_id_verified", "validity_start", "validity_end"):
+        update_data.pop(protected, None)
+    if update_data.get("membership_type") and update_data["membership_type"] != existing.get("membership_type"):
+        raise HTTPException(409, "Use Change Type to update the membership and ID together")
+    await record_member_action(admin, "edit", member_id)
     update_data["updated_at"] = now_iso()
     await db.members.update_one({"id": member_id}, {"$set": update_data})
     return {"message": "Member updated"}
@@ -2363,22 +2452,31 @@ async def admin_update_member(member_id: str, data: MemberUpdate, admin=Depends(
 
 @api_router.delete("/admin/members/{member_id}")
 async def admin_delete_member(member_id: str, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     deleted = await db.members.delete_one({"id": member_id})
     if deleted.deleted_count:
-        await db.membership_identity_docs.delete_one({"member_id": member_id})
+        await db.membership_identity_docs.delete_many({"member_id": member_id})
     return {"message": "Member deleted"}
 
 
 @api_router.put("/admin/members/{member_id}/approve")
 async def approve_member(member_id: str, background_tasks: BackgroundTasks, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     member = await db.members.find_one({"id": member_id}, {"_id": 0})
     if not member:
         raise HTTPException(status_code=404, detail="Member not found")
 
     # Block approval for student members whose college ID is not verified
     mtype = member.get("membership_type", "academic")
+    if member.get("source_registration_id") and member.get("payment_status") not in ("paid","complimentary"):
+        raise HTTPException(409,"Confirm the combined event payment first")
+    if member.get("completion_required") or member.get("replacement_pending"):
+        raise HTTPException(409, "Awaiting application details or replacement document")
+    plan = resolve_membership_plan(mtype, await membership_catalogue_all())
+    if international_plan(plan or {"key": mtype}) and not member.get("identity_proof_url"):
+        raise HTTPException(409, "International identity proof is required")
     if await is_student_membership(mtype):
-        if not member.get("college_id_url") or not member.get("college_id_verified"):
+        if not all(member.get(k) for k in ("college_id_url","college_id_verified","year_of_study","graduation_year","enrollment_number")):
             raise HTTPException(status_code=400, detail="Cannot approve: Student's college ID must be verified first")
 
     # Generate membership ID — reuse existing if member already has one (prevents gaps on re-approval)
@@ -2393,21 +2491,23 @@ async def approve_member(member_id: str, background_tasks: BackgroundTasks, admi
 
     # Calculate validity using the selected plan, preserving dates on re-approval.
     update_fields = {"status": "approved", "membership_id": membership_id, "state": state, "approved_at": now_iso(), "updated_at": now_iso()}
-    if member.get("status") == "approved" and member.get("validity_end"):
+    if member.get("membership_id") and member.get("validity_end"):
         update_fields.update({"validity_start": member.get("validity_start", ""), "validity_end": member["validity_end"]})
     else:
         update_fields.update(await membership_validity_fields(mtype))
 
-    await db.members.update_one({"id": member_id}, {"$set": update_fields})
+    result = await db.members.update_one({"id": member_id, "status": member["status"],
+        "membership_type": mtype, "college_id_url": member.get("college_id_url"),
+        "college_id_verified": member.get("college_id_verified"), "replacement_pending": {"$ne": True}}, {"$set": update_fields})
+    if not result.matched_count:
+        raise HTTPException(409, "Member changed. Refresh and retry")
+    await record_member_action(admin, "approve", member_id)
 
     # Generate membership certificate using Certificate Designer template (if linked)
     cert_pdf = None
     cert_id = ""
     cert_filename = f"IDSEA_Membership_Certificate_{membership_id.replace('/', '_')}.pdf"
-    cert_template = await db.certificate_templates.find_one(
-        {"$or": [{"linked_membership_types": mtype}, {"linked_membership_type": mtype}]},
-        {"_id": 0}
-    )
+    cert_template = await member_template(mtype)
     if cert_template:
         # Use membership ID as certificate ID
         cert_id = membership_id if membership_id else _gen_cert_id("MEM")
@@ -2500,6 +2600,7 @@ async def approve_member(member_id: str, background_tasks: BackgroundTasks, admi
 
 @api_router.put("/admin/members/{member_id}/reject")
 async def reject_member(member_id: str, background_tasks: BackgroundTasks, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     member = await db.members.find_one({"id": member_id}, {"_id": 0})
     await db.members.update_one(
         {"id": member_id},
@@ -2516,6 +2617,7 @@ async def reject_member(member_id: str, background_tasks: BackgroundTasks, admin
 
 @api_router.put("/admin/members/{member_id}/hold")
 async def hold_member(member_id: str, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     await db.members.update_one(
         {"id": member_id},
         {"$set": {"status": "hold", "updated_at": now_iso()}}
@@ -2525,6 +2627,7 @@ async def hold_member(member_id: str, admin=Depends(get_current_admin)):
 
 @api_router.put("/admin/members/{member_id}/change-type")
 async def change_member_type(member_id: str, data: dict, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     """Change membership type and regenerate membership ID if already approved"""
     member = await db.members.find_one({"id": member_id}, {"_id": 0})
     if not member:
@@ -2532,12 +2635,17 @@ async def change_member_type(member_id: str, data: dict, admin=Depends(get_curre
     new_type = data.get("membership_type")
     if new_type == member.get("membership_type"):
         return {"message": "Membership type unchanged", "membership_id": member.get("membership_id", "")}
-    plan = await db.membership_plans.find_one({"key": new_type})
-    if not plan and new_type not in DEFAULT_ID_PREFIXES:
-        raise HTTPException(status_code=400, detail="Invalid membership type")
-    update = {"membership_type": new_type, "updated_at": now_iso()}
+    plan = await enabled_plan(new_type)
+    new_type = plan["key"]
+    if member.get("status") in ("approved","expired"):
+        if membership_student_format(new_type,plan) and not (member.get("college_id_url") and member.get("college_id_verified")):
+            raise HTTPException(409, "Verify the student ID before changing type")
+        if international_plan(plan) and not member.get("identity_proof_url"):
+            raise HTTPException(409, "Identity proof required")
+    update = {"membership_type": new_type, "application_form_profile": membership_form_profile(plan), "updated_at": now_iso()}
+    await record_member_action(admin, "change-type", member_id)
     # Regenerate ID if already approved
-    if member.get("status") == "approved":
+    if member.get("status") in ("approved","expired"):
         update["membership_id"] = await generate_membership_id(new_type)
         update.update(await membership_validity_fields(new_type))
     await db.members.update_one({"id": member_id}, {"$set": update})
@@ -2546,6 +2654,7 @@ async def change_member_type(member_id: str, data: dict, admin=Depends(get_curre
 
 @api_router.post("/admin/members/{member_id}/send-email")
 async def send_member_email(member_id: str, data: dict, background_tasks: BackgroundTasks, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     member = await db.members.find_one({"id": member_id}, {"_id": 0})
     if not member:
         raise HTTPException(status_code=404, detail="Member not found")
@@ -2656,6 +2765,7 @@ async def send_member_email(member_id: str, data: dict, background_tasks: Backgr
 
 @api_router.post("/admin/members/{member_id}/send-whatsapp")
 async def send_member_whatsapp(member_id: str, data: dict, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     """Send a custom WhatsApp message to a specific member"""
     member = await db.members.find_one({"id": member_id}, {"_id": 0})
     if not member:
@@ -2674,18 +2784,18 @@ async def send_member_whatsapp(member_id: str, data: dict, admin=Depends(get_cur
 
 @api_router.post("/admin/members/regenerate-certificates")
 async def regenerate_certificates(data: dict, background_tasks: BackgroundTasks, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     """Regenerate certificates for approved members using latest template and optionally email them"""
     send_email_flag = data.get("send_email", True)
     membership_type_filter = data.get("membership_type", "all")
     
     query = {"status": "approved", "membership_id": {"$ne": ""}}
     if membership_type_filter and membership_type_filter != "all":
-        if membership_type_filter in ("student", "students_membership"):
-            query["membership_type"] = {"$in": ["student", "students_membership"]}
-        else:
-            query["membership_type"] = membership_type_filter
-    
-    members = await db.members.find(query, {"_id": 0}).to_list(5000)
+        query["membership_type"] = await membership_filter_value(membership_type_filter)
+    if data.get("status","all") not in ("all","approved"):
+        raise HTTPException(400,"Select approved members to regenerate certificates")
+    member_search(query, data.get("search"))
+    members = await db.members.find(query, {"_id":0}).to_list(None)
     if not members:
         raise HTTPException(400, "No approved members found")
     
@@ -2701,10 +2811,7 @@ async def regenerate_certificates(data: dict, background_tasks: BackgroundTasks,
                 state = member.get("state", "") or member.get("permanent_address", {}).get("state", "")
                 
                 # Find latest template for this membership type
-                cert_template = await db.certificate_templates.find_one(
-                    {"$or": [{"linked_membership_types": mtype}, {"linked_membership_type": mtype}]},
-                    {"_id": 0}
-                )
+                cert_template = await member_template(mtype)
                 cert_pdf = None
                 cert_id = membership_id
                 cert_filename = f"IDSEA_Membership_Certificate_{membership_id.replace('/', '_')}.pdf"
@@ -2782,11 +2889,14 @@ async def regenerate_certificates(data: dict, background_tasks: BackgroundTasks,
 
 @api_router.post("/admin/members/send-payment-reminder")
 async def send_payment_reminders(data: dict, background_tasks: BackgroundTasks, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     """Send payment reminder to members with pending payments"""
     target = data.get("target", "all")  # all, specific member_ids list
     member_ids = data.get("member_ids", [])
-    query = {"payment_status": {"$ne": "paid"}, "status": {"$in": ["pending", "approved"]}}
-    if target == "specific" and member_ids:
+    if target not in ("specific","all") or (target == "specific" and (not isinstance(member_ids,list) or not member_ids)):
+        raise HTTPException(400,"Select recipients or explicitly choose all")
+    query = {"payment_status": {"$in":["pending","unpaid","failed"]}, "status": {"$in": ["pending", "approved"]}}
+    if target == "specific":
         query["id"] = {"$in": member_ids}
     members = await db.members.find(query, {"_id": 0}).to_list(10000)
     sent_count = 0
@@ -2795,8 +2905,10 @@ async def send_payment_reminders(data: dict, background_tasks: BackgroundTasks, 
         nonlocal sent_count
         plans = {p["key"]: p for p in await db.membership_plans.find({}, {"_id": 0}).to_list(None)}
         for m in members:
+            if m.get("source_registration_id"):
+                continue
             mtype = m.get("membership_type", "academic")
-            plan = plans.get(mtype, {})
+            plan = resolve_membership_plan(mtype,list(plans.values())) or {}
             fee = plan.get("fee_inr", 0)
             if international_plan(plan):
                 fee = " / ".join(f"{code} {plan[field]}" for code, field in (("USD", "fee_usd"), ("INR", "fee_inr")) if float(plan.get(field) or 0) > 0)
@@ -2814,9 +2926,10 @@ async def send_payment_reminders(data: dict, background_tasks: BackgroundTasks, 
 
 @api_router.post("/admin/members/send-renewal-reminder")
 async def send_renewal_reminders(data: dict, background_tasks: BackgroundTasks, admin=Depends(get_current_admin)):
-    """Send membership renewal reminders to approved members"""
+    check_permission(admin,"members")
+    """Remind only members with a current term nearing expiry."""
     member_ids = data.get("member_ids", [])
-    query = {"status": "approved"}
+    query = {"status": "approved", "validity_end":{"$gte": now_iso(), "$lte": (datetime.now(timezone.utc)+timedelta(days=90)).isoformat()}}
     if member_ids:
         query["id"] = {"$in": member_ids}
     members = await db.members.find(query, {"_id": 0}).to_list(10000)
@@ -3218,6 +3331,8 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
         data["member_category"]=""
         data["member_id"]=""
     data=await calculate_event_registration_price(event,data)
+    if data.get("wants_membership") and await db.members.find_one({"email": re.compile("^"+re.escape(email)+"$",re.I)},{"_id":1}):
+        raise HTTPException(409, "An application already exists. Remove the add-on and use membership recovery.")
     # Never disclose another registration to an unauthenticated caller.
     if email:
         import re as _re
@@ -3295,24 +3410,22 @@ async def register_for_event(event_id: str, data: dict, background_tasks: Backgr
             await db.event_coupons.update_one({"_id":reservation["key"],"claims.registration_id":reg.id},{"$inc":{"used":-1},"$pull":{"claims":{"registration_id":reg.id}}})
         raise HTTPException(409,"A registration already exists for this email. Use resume registration.")
 
-    # If wants membership, create a pending member application
     if reg.wants_membership and reg.membership_type:
-        existing = await db.members.find_one({"email": reg.email})
-        if not existing:
-            from pydantic import BaseModel as _BM
-            new_member = Member(
-                name=reg.name,
-                email=reg.email,
-                phone=reg.phone,
-                qualification=reg.qualification or "",
-                organization=reg.organization or "",
-                state=reg.state or "",
-                membership_type=reg.membership_type,
-                status="pending",
-                payment_status="pending",
-            )
-            new_member.join_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            await db.members.insert_one(new_member.model_dump())
+        try:
+            plan = await enabled_plan(reg.membership_type)
+            new_member = Member(name=reg.name, email=reg.email, phone=reg.phone, qualification=reg.qualification or "",
+                organization=reg.organization or "", state=reg.state or "", membership_type=reg.membership_type,
+                application_form_profile=membership_form_profile(plan), status="pending",
+                payment_status=reg.payment_status, join_date=now_iso()[:10])
+            await db.members.insert_one({**new_member.model_dump(),"source_registration_id":reg.id,
+                "completion_required":True,"payment_currency":reg.currency})
+        except Exception:
+            await db.event_registrations.delete_one({"id":reg.id, "payment_status":reg.payment_status})
+            if reservation:
+                await db.event_coupons.update_one({"_id":reservation["key"],"claims.registration_id":reg.id},
+                    {"$inc":{"used":-1},"$pull":{"claims":{"registration_id":reg.id}}})
+            raise
+        background_tasks.add_task(send_member_link,new_member.model_dump())
 
     result = reg.model_dump()
     result.pop("_id", None)
@@ -3590,6 +3703,7 @@ async def admin_update_registration_payment(reg_id: str, data: dict, admin=Depen
     if reg.get("payment_status")=="complimentary" or status=="complimentary":
         raise HTTPException(400,"Complimentary registrations require a dedicated waiver workflow")
     await db.event_registrations.update_one({"id": reg_id}, {"$set": {"payment_status": status}})
+    await sync_event_membership(reg_id,status)
     return {"message": "Payment status updated"}
 
 
@@ -4106,9 +4220,10 @@ async def admin_send_email(data: EmailRequest, background_tasks: BackgroundTasks
     recipients = list(data.recipients)
     if data.recipient_group != "custom":
         query: dict = {"status": "approved"}
-        if data.recipient_group in ["academic", "entrepreneur", "corporate"]:
-            query["membership_type"] = data.recipient_group
-        members = await db.members.find(query, {"email": 1, "_id": 0}).to_list(1000)
+        if data.recipient_group != "all":
+            plan = await enabled_plan(data.recipient_group)
+            query["membership_type"] = await membership_filter_value(plan["key"])
+        members = await db.members.find(query, {"email": 1, "_id": 0}).to_list(None)
         recipients = [m["email"] for m in members if m.get("email")]
     log_id = str(uuid.uuid4())
     log = {
@@ -4147,21 +4262,53 @@ async def admin_get_email_logs(admin=Depends(get_current_admin)):
 
 # =================== PAYMENTS ===================
 
+async def approved_member_counts():
+    plans=await membership_catalogue_all()
+    counts={p.get("label") or p["key"]:0 for p in plans if p.get("enabled")}
+    rows=await db.members.aggregate([{"$match":{"status":"approved"}},{"$group":{"_id":"$membership_type","count":{"$sum":1}}}]).to_list(None)
+    for row in rows:
+        plan=resolve_membership_plan(row["_id"],plans) or {}
+        name=plan.get("label") or row["_id"] or "Other"
+        counts[name]=counts.get(name,0)+row["count"]
+    return counts
+
+
+async def sync_event_membership(reg_id, status):
+    if not reg_id:
+        return
+    reg = await db.event_registrations.find_one({"id":reg_id,"wants_membership":True},{"_id":0})
+    if not reg:
+        return
+    await db.members.update_one({"source_registration_id":reg_id},
+        {"$set":{"payment_status":status,"payment_currency":reg.get("currency","INR"),
+            "event_membership_fee":reg.get("membership_fee",0),"updated_at":now_iso()}})
+
+
+async def sync_receipt(receipt, status):
+    if receipt.get("event_registration_id"):
+        rid = receipt["event_registration_id"]
+        await db.event_registrations.update_one({"id":rid},{"$set":{"payment_status":status}})
+        await sync_event_membership(rid,status)
+    elif receipt.get("member_id"):
+        await db.members.update_one({"id":receipt["member_id"]},{"$set":{
+            "payment_status":status,"amount_paid":receipt["amount"] if status=="paid" else 0,
+            "payment_currency":receipt.get("currency","INR"),"updated_at":now_iso()}})
+
+
 async def validate_membership_payment(member_id, membership_type, currency, amount):
     if not member_id:
         raise HTTPException(400, "Save your membership application before paying")
     member = await db.members.find_one({"id": member_id}, {"_id": 0})
     if not member:
         raise HTTPException(404, "Membership application not found")
-    if member.get("payment_status") in ("paid", "verification_pending"):
+    if member.get("source_registration_id"):
+        raise HTTPException(409,"Membership is billed with event registration")
+    if member.get("payment_status") in ("paid", "verification_pending", "refunded", "complimentary"):
         raise HTTPException(409, "Payment is already paid or awaiting verification")
     actual_type = member.get("membership_type")
     if membership_type and membership_type != actual_type:
         raise HTTPException(400, "Membership plan does not match application")
-    plans = await public_get_membership_plans()
-    plan = next((p for p in plans if p.get("key") == actual_type), None)
-    if not plan:
-        raise HTTPException(400, "Membership plan is unavailable; contact IDSEA")
+    plan = await enabled_plan(actual_type)
     if currency not in ("INR", "USD") or (currency == "USD" and not international_plan(plan)):
         raise HTTPException(400, "Currency is not available for this membership")
     expected = float(plan.get("fee_usd" if currency == "USD" else "fee_inr") or 0)
@@ -4187,6 +4334,8 @@ async def validate_event_payment(registration_id,email,currency,amount,access_to
 
 @api_router.post("/payments/create-order")
 async def create_payment_order(data: PaymentOrder):
+    if data.purpose not in ("membership","event_registration"):
+        raise HTTPException(400,"Unsupported payment purpose")
     if data.event_registration_id or data.purpose=="event_registration":
         if data.purpose!="event_registration":
             raise HTTPException(400,"Invalid event payment purpose")
@@ -4210,7 +4359,7 @@ async def create_payment_order(data: PaymentOrder):
     if rzp_client:
         try:
             order = rzp_client.order.create({
-                "amount": int(data.amount * 100),
+                "amount": round(data.amount * 100),
                 "currency": data.currency,
                 "payment_capture": 1,
                 "receipt": f"rcpt_{payment.id[:20]}"
@@ -4248,6 +4397,8 @@ async def verify_payment(data: PaymentVerify):
         ).hexdigest()
         if not hmac.compare_digest(expected, data.razorpay_signature):
             raise HTTPException(status_code=400, detail="Payment verification failed")
+    if stored.get("status") == "refunded":
+        raise HTTPException(409,"Refund already recorded")
     if stored.get("status") == "paid":
         if stored.get("razorpay_payment_id") == data.razorpay_payment_id:
             return {"message": "Payment already verified", "status": "paid"}
@@ -4264,12 +4415,15 @@ async def verify_payment(data: PaymentVerify):
         or gateway_payment.get("currency") != stored.get("currency", "INR")
         or gateway_payment.get("status") != "captured"):
         raise HTTPException(400, "Payment has not been captured for the correct amount and currency")
-    await db.payments.update_one(
-        {"id": data.payment_id},
+    captured = await db.payments.update_one(
+        {"id": data.payment_id, "status":stored.get("status")},
         {"$set": {"razorpay_payment_id": data.razorpay_payment_id, "status": "paid"}}
     )
+    if not captured.modified_count:
+        raise HTTPException(409,"Payment already processed. Refresh the status.")
     payment = await db.payments.find_one({"id": data.payment_id}, {"_id": 0})
     if payment:
+        await sync_receipt(payment,"paid")
         if payment.get("member_id"):
             await db.members.update_one(
                 {"id": payment["member_id"]},
@@ -4301,10 +4455,12 @@ async def verify_payment(data: PaymentVerify):
 
 @api_router.post("/payments/submit-utr")
 async def submit_utr_payment(data: dict):
-    utr = data.get("utr_number", "").strip()
+    utr = data.get("utr_number", "").strip().upper()
     payment_method = data.get("payment_method", "upi")
     amount = float(data.get("amount", 0))
     purpose = data.get("purpose", "membership")
+    if purpose not in ("membership","event_registration"):
+        raise HTTPException(400,"Unsupported payment purpose")
     if not utr:
         raise HTTPException(status_code=400, detail="UTR number is required")
 
@@ -4365,6 +4521,7 @@ async def submit_utr_payment(data: dict):
 
     result = payment.model_dump()
     result.pop("_id", None)
+    await sync_event_membership(payment.event_registration_id,"verification_pending")
     return {"message": "Payment submitted for verification", "payment": result}
 
 
@@ -4441,13 +4598,23 @@ async def admin_update_payment_settings(data: dict, admin=Depends(get_current_ad
 
 @api_router.put("/admin/payments/{payment_id}/verify-utr")
 async def admin_verify_utr(payment_id: str, data: dict, admin=Depends(get_current_admin)):
+    check_permission(admin,"payments")
     action = data.get("action", "approve")
     payment = await db.payments.find_one({"id": payment_id}, {"_id": 0})
     if not payment:
         raise HTTPException(status_code=404, detail="Payment not found")
 
+    if payment.get("status")!="verification_pending":
+        raise HTTPException(409,"This payment is no longer waiting for verification")
+    if action not in ("approve","reject"):
+        raise HTTPException(400,"Invalid payment action")
+    status = "paid" if action=="approve" else "rejected"
+    result = await db.payments.update_one({"id":payment_id,"status":"verification_pending"},{"$set":{"status":status}})
+    if not result.modified_count:
+        raise HTTPException(409,"Already reviewed")
+    await sync_receipt(payment,status)
+    await record_member_action(admin,"payment-"+action,payment_id)
     if action == "approve":
-        await db.payments.update_one({"id": payment_id}, {"$set": {"status": "paid"}})
         if payment.get("member_id"):
             await db.members.update_one({"id": payment["member_id"]}, {"$set": {"payment_status": "paid", "amount_paid": payment["amount"]}})
             # WhatsApp: Payment received
@@ -4471,49 +4638,130 @@ async def admin_verify_utr(payment_id: str, data: dict, admin=Depends(get_curren
                 })
         return {"message": "Payment approved"}
     else:
-        await db.payments.update_one({"id": payment_id}, {"$set": {"status": "rejected"}})
-        if payment.get("event_registration_id"):
-            await db.event_registrations.update_one({"id": payment["event_registration_id"]}, {"$set": {"payment_status": "rejected"}})
-        if payment.get("member_id"):
-            await db.members.update_one({"id": payment["member_id"]}, {"$set": {"payment_status": "rejected"}})
         return {"message": "Payment rejected"}
 
 
 @api_router.put("/admin/payments/{payment_id}")
 async def admin_update_payment(payment_id: str, data: dict, admin=Depends(get_current_admin)):
+    check_permission(admin,"payments")
     payment = await db.payments.find_one({"id": payment_id}, {"_id": 0})
     if not payment:
         raise HTTPException(status_code=404, detail="Payment not found")
+    if payment.get("refund_status") in REFUND_LOCKED:
+        raise HTTPException(409,"Resolve the refund before changing this payment")
     update = {}
     for field in ["utr_number", "notes", "member_name", "member_email", "amount", "payment_method"]:
         if field in data:
             update[field] = data[field]
     if "amount" in update:
         update["amount"] = float(update["amount"])
+        if not 0<update["amount"]<1e10:
+            raise HTTPException(400,"Enter a positive amount")
+        if payment.get("razorpay_order_id") and update["amount"] != payment["amount"]:
+            raise HTTPException(409,"Gateway amounts cannot be edited")
     if update:
         await db.payments.update_one({"id": payment_id}, {"$set": update})
+    if "amount" in update and payment.get("status")=="paid":
+        await sync_receipt({**payment,**update},"paid")
     return {"message": "Payment updated"}
 
 
 @api_router.delete("/admin/payments/{payment_id}")
 async def admin_delete_payment(payment_id: str, admin=Depends(get_current_admin)):
+    check_permission(admin,"payments")
     payment = await db.payments.find_one({"id": payment_id}, {"_id": 0})
     if not payment:
         raise HTTPException(status_code=404, detail="Payment not found")
+    if payment.get("refund_status") in REFUND_LOCKED:
+        raise HTTPException(409,"Resolve the refund before changing this payment")
     await db.payments.delete_one({"id": payment_id})
-    # Reset linked registration/member payment status
-    if payment.get("event_registration_id"):
-        await db.event_registrations.update_one({"id": payment["event_registration_id"]}, {"$set": {"payment_status": "pending"}})
-    if payment.get("member_id"):
-        await db.members.update_one({"id": payment["member_id"]}, {"$set": {"payment_status": "pending"}})
+    if payment.get("member_id") or payment.get("event_registration_id"):
+        field = "event_registration_id" if payment.get("event_registration_id") else "member_id"
+        previous = await db.payments.find_one({field: payment[field],"status":{"$in":["paid","verification_pending"]}},sort=[("created_at",-1)])
+        await sync_receipt(previous or payment,previous["status"] if previous else "pending")
     return {"message": "Payment deleted"}
+
+
+REFUND_LOCKED = ("submitting", "pending", "review")
+
+
+async def gateway_refund(payment, data, admin):
+    if admin.get("role") != "super_admin":
+        raise HTTPException(403, "Only Super Admin can issue or reconcile a gateway refund")
+    pid = payment["id"]
+    gateway_id = payment.get("razorpay_payment_id","")
+    order = payment.get("razorpay_order_id","")
+    amount = round(float(payment["amount"])*100)
+    currency = payment.get("currency","INR")
+    if not (order and payment.get("payment_method")=="razorpay" and re.fullmatch(r"pay_[a-zA-Z0-9]+",gateway_id) and amount>0):
+        raise HTTPException(409, "This receipt is not a verified gateway payment")
+    key,secret=await get_effective_razorpay_keys()
+    if not key or not secret:
+        raise HTTPException(503,"Gateway unavailable")
+    creating = data.get("mode")=="gateway"
+    refund_id=payment.get("gateway_refund_id") or str(data.get("reference","")).strip()
+    if creating and (data.get("confirm")!=gateway_id or data.get("amount_minor")!=amount or data.get("currency")!=currency):
+        raise HTTPException(400,"Confirm the original payment ID, amount and currency")
+    if not creating and not re.fullmatch(r"rfnd_[A-Za-z0-9]+",refund_id):
+        raise HTTPException(400,"Enter the Razorpay refund ID to check its status")
+    locked=False
+    try:
+        async with httpx.AsyncClient(base_url="https://api.razorpay.com/v1/",auth=(key,secret),timeout=20) as gateway:
+            if creating:
+                original=await gateway.get("payments/"+gateway_id)
+                original.raise_for_status()
+                remote=original.json()
+                if (remote.get("order_id")!=order or remote.get("amount")!=amount or remote.get("currency")!=currency
+                        or remote.get("status")!="captured" or remote.get("amount_refunded",0)!=0):
+                    raise HTTPException(409,"Check the original payment and any previous refunds in Razorpay")
+                claim=await db.payments.update_one({"id":pid,"status":"paid","amount":payment["amount"],
+                    "refund_status":{"$nin":list(REFUND_LOCKED)}},{"$set":{"refund_status":"submitting",
+                    "refund_requested_by":admin["id"],"refund_requested_at":now_iso()}})
+                if not claim.modified_count:
+                    raise HTTPException(409,"Already requested. Check status instead")
+                locked=True
+                response=await gateway.post("payments/"+gateway_id+"/refund",
+                    json={"amount":amount,"speed":"normal","receipt":pid[:36]})
+            else:
+                response=await gateway.get("refunds/"+refund_id)
+            response.raise_for_status()
+            refund=response.json()
+            if (refund.get("payment_id")!=gateway_id or refund.get("amount")!=amount
+                    or refund.get("currency")!=currency or not refund.get("id")
+                    or refund.get("status") not in ("processed","failed","pending")):
+                raise ValueError("Unexpected refund details")
+    except HTTPException:
+        raise
+    except Exception:
+        if locked:
+            await db.payments.update_one({"id":pid,"refund_status":"submitting"},{"$set":{"refund_status":"review"}})
+        raise HTTPException(502,"Cannot confirm refund. Check the gateway before reconciling by refund ID.")
+    status=refund["status"]
+    changes={"gateway_refund_id":refund["id"],"refund_status":status,"refund_checked_at":now_iso()}
+    if status=="processed":
+        changes.update(status="refunded",refund_date=now_iso())
+    result=await db.payments.update_one({"id":pid,"status":"paid"},{"$set":changes})
+    if result.matched_count and status=="processed":
+        await sync_receipt(payment,"refunded")
+    await record_member_action(admin,"gateway-refund-"+status,pid)
+    return {"message":"Razorpay refund "+status,"reference":refund["id"]}
+
 
 
 @api_router.post("/admin/payments/{payment_id}/refund")
 async def admin_refund_payment(payment_id: str, data: dict, admin=Depends(get_current_admin)):
+    check_permission(admin,"payments")
     payment = await db.payments.find_one({"id": payment_id}, {"_id": 0})
     if not payment:
         raise HTTPException(status_code=404, detail="Payment not found")
+    if payment.get("status")!="paid":
+        raise HTTPException(409,"Only paid receipts can be marked refunded")
+    if data.get("mode") in ("gateway","check"):
+        return await gateway_refund(payment,data,admin)
+    if payment.get("razorpay_order_id") or payment.get("refund_status") in REFUND_LOCKED:
+        raise HTTPException(409,"Reconcile this receipt with Razorpay using its refund ID")
+    if data.get("external_confirmation") is not True or not str(data.get("notes") or "").strip():
+        raise HTTPException(400,"Confirm the external refund and enter its reference")
     refund_notes = data.get("notes", "")
     await db.payments.update_one({"id": payment_id}, {"$set": {
         "status": "refunded", "refund_status": "completed",
@@ -4523,19 +4771,47 @@ async def admin_refund_payment(payment_id: str, data: dict, admin=Depends(get_cu
         await db.event_registrations.update_one({"id": payment["event_registration_id"]}, {"$set": {"payment_status": "refunded"}})
     if payment.get("member_id"):
         await db.members.update_one({"id": payment["member_id"]}, {"$set": {"payment_status": "refunded"}})
-    return {"message": "Payment refunded"}
+    await sync_receipt(payment,"refunded")
+    await record_member_action(admin,"external-refund",payment_id)
+    return {"message": "External refund recorded"}
 
 
 @api_router.get("/admin/payments")
 async def admin_get_payments(admin=Depends(get_current_admin)):
-    return await db.payments.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    check_permission(admin,"payments")
+    return await db.payments.find({}, {"_id": 0}).sort("created_at", -1).to_list(None)
 
 
 @api_router.post("/admin/payments/manual")
 async def admin_add_manual_payment(data: dict, admin=Depends(get_current_admin)):
+    check_permission(admin,"payments")
+    currency=data.get("currency","INR")
+    if currency not in ("INR","USD") or not 0<float(data.get("amount") or 0)<1e10:
+        raise HTTPException(400,"Enter a valid currency and positive amount")
+    data["utr_number"]=str(data.get("utr_number") or "").strip().upper()
+    if data.get("utr_number") and await db.payments.find_one({"utr_number":data["utr_number"]}):
+        raise HTTPException(409,"Duplicate payment reference")
+    if data.get("purpose","membership")!="membership":
+        data["member_id"]=""
+        rid=str(data.get("event_registration_id","")).strip()
+        event_receipt=await db.event_registrations.find_one({"id":rid})
+        if not event_receipt or event_receipt.get("payment_status") in ("paid","verification_pending","complimentary"):
+            raise HTTPException(409,"Enter a valid unpaid event registration ID")
+        if currency!=event_receipt.get("currency","INR") or round(float(data["amount"])*100)!=round(event_receipt["total_amount"]*100):
+            raise HTTPException(409,"Payment does not match the event registration")
+        data.update(event_registration_id=rid,member_name=event_receipt.get("name",""),member_email=event_receipt["email"])
+    else:
+        data["event_registration_id"]=""
+    if data.get("member_id"):
+        m=await db.members.find_one({"id":data["member_id"]})
+        if not m or m.get("source_registration_id") or m.get("payment_status") in ("paid","verification_pending"):
+            raise HTTPException(409,"Check linked membership and existing receipts")
+        data["membership_type"]=m["membership_type"]
+        data["member_email"]=m["email"]
+        data["member_name"]=_full_name(m)
     method = data.get("payment_method", "manual")
     status = "paid" if method in ["manual", "razorpay"] else "verification_pending"
-    payment = Payment(
+    payment = Payment(currency=currency,
         member_id=data.get("member_id", ""),
         member_name=data.get("member_name", ""),
         member_email=data.get("member_email", ""),
@@ -4550,6 +4826,8 @@ async def admin_add_manual_payment(data: dict, admin=Depends(get_current_admin))
         notes=data.get("notes", "")
     )
     await db.payments.insert_one(payment.model_dump())
+    await sync_receipt(payment.model_dump(), status)
+    await record_member_action(admin,"manual-payment",payment.id)
     result = payment.model_dump()
     result.pop("_id", None)
     return result
@@ -4559,25 +4837,18 @@ async def admin_add_manual_payment(data: dict, admin=Depends(get_current_admin))
 
 @api_router.get("/admin/reports/stats")
 async def admin_reports_stats(admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     total_members = await db.members.count_documents({})
     approved = await db.members.count_documents({"status": "approved"})
     pending = await db.members.count_documents({"status": "pending"})
     start_of_month = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
     new_month = await db.members.count_documents({"created_at": {"$gte": start_of_month}})
-    paid_payments = await db.payments.find({"status": "paid"}, {"amount": 1, "_id": 0}).to_list(1000)
-    total_revenue = sum(p.get("amount", 0) for p in paid_payments)
-    type_counts = {key: 0 for key in await db.membership_plans.distinct("key") if key}
-    for key in ("academic", "entrepreneur", "corporate"):
-        type_counts.setdefault(key, 0)
-    async for row in db.members.aggregate([{"$match": {"status": "approved"}}, {"$group": {"_id": "$membership_type", "count": {"$sum": 1}}}]):
-        if row["_id"]:
-            type_counts[row["_id"]] = row["count"]
-    pipeline = [
-        {"$match": {"status": "approved", "state": {"$nin": ["", None]}}},
-        {"$group": {"_id": "$state", "count": {"$sum": 1}}},
-        {"$sort": {"count": -1}},
-        {"$limit": 10}
-    ]
+    totals = await db.payments.aggregate([{"$match":{"status":"paid"}},
+        {"$group":{"_id":{"$ifNull":["$currency","INR"]},"amount":{"$sum":"$amount"}}}]).to_list(None)
+    revenue = {r["_id"]:r["amount"] for r in totals}
+    type_counts = await approved_member_counts()
+    pipeline = [{"$match":{"status":"approved","state":{"$nin":["",None]}}},
+                {"$group":{"_id":"$state","count":{"$sum":1}}},{"$sort":{"count":-1}},{"$limit":10}]
     state_stats = await db.members.aggregate(pipeline).to_list(10)
     state_stats = [{"state": s["_id"], "count": s["count"]} for s in state_stats if s["_id"]]
     return {
@@ -4585,7 +4856,7 @@ async def admin_reports_stats(admin=Depends(get_current_admin)):
         "approved_members": approved,
         "pending_members": pending,
         "new_this_month": new_month,
-        "total_revenue": total_revenue,
+        "total_revenue": revenue.get("INR",0), "revenue_by_currency":revenue,
         "membership_types": type_counts,
         "events": {
             "total": await db.events.count_documents({}),
@@ -4603,7 +4874,7 @@ async def admin_dashboard(admin=Depends(get_current_admin)):
     new_this_month = await db.members.count_documents({"created_at": {"$gte": start_of_month}})
     upcoming_events = await db.events.count_documents({"status": "upcoming"})
     recent_members = await db.members.find({}, {"_id": 0, "name": 1, "membership_type": 1, "status": 1, "created_at": 1, "email": 1}).sort("created_at", -1).to_list(5)
-    recent_payments = await db.payments.find({}, {"_id": 0, "member_name": 1, "amount": 1, "status": 1, "created_at": 1, "membership_type": 1}).sort("created_at", -1).to_list(5)
+    recent_payments = await db.payments.find({}, {"_id": 0, "currency":1, "member_name": 1, "amount": 1, "status": 1, "created_at": 1, "membership_type": 1}).sort("created_at", -1).to_list(5)
     return {
         "total_members": total_members,
         "pending_approvals": pending_approvals,
@@ -5102,10 +5373,7 @@ async def link_template_to_plan(tpl_id: str, request: Request, admin=Depends(get
 @api_router.get("/admin/certificate-templates/by-plan/{membership_type}")
 async def get_template_by_plan(membership_type: str, admin=Depends(get_current_admin)):
     # Search in both old and new fields for backward compatibility
-    t = await db.certificate_templates.find_one(
-        {"$or": [{"linked_membership_types": membership_type}, {"linked_membership_type": membership_type}]},
-        {"_id": 0}
-    )
+    t = await member_template(membership_type)
     if not t:
         raise HTTPException(404, f"No template linked to {membership_type}")
     return t
@@ -5438,13 +5706,14 @@ async def public_get_popup():
 # =================== MEMBER EXPORT ===================
 
 @api_router.get("/admin/members/export/excel")
-async def export_members_excel(status: Optional[str] = None, membership_type: Optional[str] = None, admin=Depends(get_current_admin)):
+async def export_members_excel(search: Optional[str] = None, status: Optional[str] = None, membership_type: Optional[str] = None, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     query = {}
     if status:
         query["status"] = status
     if membership_type:
         query["membership_type"] = await membership_filter_value(membership_type)
-    members = await db.members.find(query, {"_id": 0}).sort("created_at", -1).to_list(5000)
+    members = await db.members.find(member_search(query,search), {"_id": 0}).sort("created_at", -1).to_list(None)
 
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -5484,13 +5753,14 @@ async def export_members_excel(status: Optional[str] = None, membership_type: Op
 
 
 @api_router.get("/admin/members/export/pdf")
-async def export_members_pdf(status: Optional[str] = None, membership_type: Optional[str] = None, admin=Depends(get_current_admin)):
+async def export_members_pdf(search: Optional[str] = None, status: Optional[str] = None, membership_type: Optional[str] = None, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     query = {}
     if status:
         query["status"] = status
     if membership_type:
         query["membership_type"] = await membership_filter_value(membership_type)
-    members = await db.members.find(query, {"_id": 0}).sort("created_at", -1).to_list(5000)
+    members = await db.members.find(member_search(query,search), {"_id": 0}).sort("created_at", -1).to_list(None)
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=landscape(A4), topMargin=30, bottomMargin=30, leftMargin=30, rightMargin=30)
@@ -5986,7 +6256,7 @@ async def admin_send_campaign(data: dict, background_tasks: BackgroundTasks, adm
     if recipient_group != "all_members":
         if not await db.membership_plans.find_one({"key": recipient_group}) and recipient_group not in DEFAULT_ID_PREFIXES:
             raise HTTPException(400, "Invalid membership plan")
-        query["membership_type"] = recipient_group
+        query["membership_type"] = await membership_filter_value(recipient_group)
 
     members = await db.members.find(query, {"_id": 0}).to_list(10000)
     members_with_email = [m for m in members if m.get("email")]
@@ -6012,29 +6282,26 @@ async def admin_send_campaign(data: dict, background_tasks: BackgroundTasks, adm
 
 @api_router.get("/admin/reports/monthly-growth")
 async def admin_monthly_growth(admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     pipeline = [
         {"$addFields": {"month": {"$substr": ["$created_at", 0, 7]}}},
         {"$group": {"_id": "$month", "count": {"$sum": 1}}},
-        {"$sort": {"_id": 1}},
-        {"$limit": 12}
+        {"$sort": {"_id": -1}},
+        {"$limit": 12}, {"$sort":{"_id":1}}
     ]
     member_growth = await db.members.aggregate(pipeline).to_list(12)
 
     payment_pipeline = [
         {"$match": {"status": "paid"}},
         {"$addFields": {"month": {"$substr": ["$created_at", 0, 7]}}},
-        {"$group": {"_id": "$month", "revenue": {"$sum": "$amount"}, "count": {"$sum": 1}}},
-        {"$sort": {"_id": 1}},
-        {"$limit": 12}
+        {"$group": {"_id": "$month", "revenue": {"$sum":{"$cond":[{"$eq":[{"$ifNull":["$currency","INR"]},"INR"]},"$amount",0]}},
+            "usd":{"$sum":{"$cond":[{"$eq":["$currency","USD"]},"$amount",0]}}, "count": {"$sum": 1}}},
+        {"$sort": {"_id": -1}},
+        {"$limit": 12}, {"$sort":{"_id":1}}
     ]
     revenue_growth = await db.payments.aggregate(payment_pipeline).to_list(12)
 
-    type_pipeline = [
-        {"$match": {"status": "approved"}},
-        {"$group": {"_id": "$membership_type", "count": {"$sum": 1}}}
-    ]
-    type_dist = await db.members.aggregate(type_pipeline).to_list(10)
-
+    type_dist = [{"_id":k,"count":v} for k,v in (await approved_member_counts()).items()]
     status_pipeline = [
         {"$group": {"_id": "$status", "count": {"$sum": 1}}}
     ]
@@ -6050,7 +6317,7 @@ async def admin_monthly_growth(admin=Depends(get_current_admin)):
 
     return {
         "member_growth": [{"month": m["_id"], "members": m["count"]} for m in member_growth],
-        "revenue_growth": [{"month": r["_id"], "revenue": r["revenue"], "transactions": r["count"]} for r in revenue_growth],
+        "revenue_growth": [{"month": r["_id"], "revenue": r["revenue"], "usd":r["usd"], "transactions": r["count"]} for r in revenue_growth],
         "type_distribution": [{"type": t["_id"], "count": t["count"]} for t in type_dist if t["_id"]],
         "status_distribution": [{"status": s["_id"], "count": s["count"]} for s in status_dist if s["_id"]],
         "state_distribution": [{"state": s["_id"], "count": s["count"]} for s in state_dist if s["_id"]],
@@ -6107,6 +6374,7 @@ async def admin_delete_slider(slider_id: str, admin=Depends(get_current_admin)):
 
 @api_router.get("/admin/membership-plans")
 async def admin_get_membership_plans(admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     plans = await db.membership_plans.find({}, {"_id": 0}).to_list(100)
     if not plans:
         defaults = [
@@ -6123,6 +6391,11 @@ async def admin_get_membership_plans(admin=Depends(get_current_admin)):
 
 @api_router.post("/admin/membership-plans")
 async def admin_create_membership_plan(data: dict, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
+    key = membership_key_text(data.get("key")).replace(" ", "_")
+    if not key or key in ("all", "custom", "all_members") or resolve_membership_plan(key, await membership_catalogue_all()):
+        raise HTTPException(409, "Choose a unique membership key")
+    data["key"] = key
     if data.get("form_profile") not in (None,"standard","farmer"):
         raise HTTPException(400,"Invalid membership form profile")
     plan = {
@@ -6144,6 +6417,12 @@ async def admin_create_membership_plan(data: dict, admin=Depends(get_current_adm
 
 @api_router.put("/admin/membership-plans/{plan_id}")
 async def admin_update_membership_plan(plan_id: str, data: dict, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
+    existing = await db.membership_plans.find_one({"id": plan_id})
+    if not existing or data.get("key",existing["key"]) != existing["key"]:
+        raise HTTPException(409,"Plan keys are permanent. Edit the display label instead.")
+    if "validity_months" in data and int(data["validity_months"]) < 0:
+        raise HTTPException(400,"Invalid validity")
     if "form_profile" in data and data["form_profile"] not in ("standard","farmer"):
         raise HTTPException(400,"Invalid membership form profile")
     update = {k: v for k, v in data.items() if k in ("key", "label", "fee_inr", "fee_usd", "enabled", "description", "validity_months","form_profile")}
@@ -6158,6 +6437,17 @@ async def admin_update_membership_plan(plan_id: str, data: dict, admin=Depends(g
 
 @api_router.delete("/admin/membership-plans/{plan_id}")
 async def admin_delete_membership_plan(plan_id: str, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
+    plan = await db.membership_plans.find_one({"id": plan_id})
+    if not plan:
+        raise HTTPException(404, "Plan not found")
+    keys = await member_keys(plan["key"])
+    for collection,fields in ((db.members, ["membership_type"]), (db.payments, ["membership_type"]),
+        (db.event_registrations, ["membership_type", "member_category"]), (db.membership_id_config, ["type"]),
+        (db.certificate_templates, ["linked_membership_types", "linked_membership_type"]),
+        (db.upgrade_requests, ["old_type","new_type"])):
+        if await collection.find_one({"$or":[{field:{"$in":keys}} for field in fields]}, {"_id":1}):
+            raise HTTPException(409, "Plan is in use. Disable it instead.")
     await db.membership_plans.delete_one({"id": plan_id})
     return {"message": "Plan deleted"}
 
@@ -6220,7 +6510,7 @@ async def generate_membership_id(membership_type: str) -> str:
     """Generate next membership ID using configured prefix — continuous serial across ALL members (not just approved)"""
     prefix = await get_membership_prefix(membership_type)
     is_student = membership_student_format(membership_type,resolve_membership_plan(membership_type,await membership_catalogue_all()))
-    # Search ALL members with this prefix (any status) to avoid gaps/collisions
+    # Seed with all historical serials, including inactive memberships.
     all_members = await db.members.find(
         {"membership_id": {"$regex": f"^{re.escape(prefix)}/"}},
         {"_id": 0, "membership_id": 1}
@@ -6233,6 +6523,14 @@ async def generate_membership_id(membership_type: str) -> str:
                 max_serial = s
         except (ValueError, IndexError):
             pass
+    # Bootstrap from historic IDs. Mongo serializes increments for concurrent approvals.
+    counters = db.membership_serials
+    try:
+        await counters.update_one({"_id": prefix}, {"$max": {"last": max_serial}}, upsert=True)
+    except DuplicateKeyError:
+        await counters.update_one({"_id": prefix}, {"$max": {"last": max_serial}})
+    serial_doc = await counters.find_one_and_update({"_id": prefix}, {"$inc": {"last": 1}}, return_document=True)
+    max_serial = serial_doc["last"] - 1
     if is_student:
         # Student: STUD/IDSEA/YEAR/000001 (6 digits, year included, serial continuous)
         year = str(datetime.now().year)
@@ -6298,15 +6596,6 @@ async def get_public_journal():
     settings = await db.journal_settings.find_one({}, {"_id": 0}) or {"coming_soon": True, "journal_name": "Journal of Dairy Science and Enterprise", "abbreviation": "JDSE"}
     board = await db.journal_board.find({}, {"_id": 0}).sort("order", 1).to_list(50) if not settings.get("coming_soon") else []
     return {"settings": settings, "board": board}
-
-
-@api_router.get("/admin/members/search")
-async def admin_search_members(q: str = "", admin=Depends(get_current_admin)):
-    if len(q) < 2:
-        return []
-    query = {"name": {"$regex": q, "$options": "i"}, "status": "approved"}
-    members = await db.members.find(query, {"_id": 0, "id": 1, "name": 1, "qualification": 1, "organization": 1, "email": 1, "phone": 1, "photo_url": 1}).limit(15).to_list(15)
-    return members
 
 
 @api_router.get("/admin/membership-id-config")
@@ -6734,7 +7023,7 @@ async def admin_whatsapp_send_bulk(data: dict, background_tasks: BackgroundTasks
         else:
             query = {"status": "approved"}
             if membership_filter and membership_filter != "all":
-                query["membership_type"] = membership_filter
+                query["membership_type"] = await membership_filter_value(membership_filter)
             members = await db.members.find(query, {"_id": 0}).to_list(10000)
             recipients = [{"name": _full_name(m), "phone": m.get("phone", "")} for m in members if m.get("phone")]
         sent, failed = 0, 0
@@ -6804,7 +7093,7 @@ async def create_whatsapp_campaign(data: dict, background_tasks: BackgroundTasks
                 query = {"status": "approved"}
                 mf = campaign["membership_type"]
                 if mf and mf != "all":
-                    query["membership_type"] = mf
+                    query["membership_type"] = await membership_filter_value(mf)
                 members = await db.members.find(query, {"_id": 0}).to_list(10000)
                 recipients = [{"name": _full_name(m), "phone": m.get("phone", "")} for m in members if m.get("phone")]
 
@@ -7374,8 +7663,9 @@ async def student_expiry_checker():
             for m in expired:
                 try:
                     vend = datetime.fromisoformat(m["validity_end"].replace("Z", "+00:00"))
+                    if vend.tzinfo is None: vend = vend.replace(tzinfo=timezone.utc)
                     if now > vend:
-                        await db.members.update_one({"id": m["id"]}, {"$set": {"status": "expired", "updated_at": now_iso()}})
+                        await db.members.update_one({"id": m["id"],"status":"approved","validity_end":m["validity_end"]}, {"$set": {"status": "expired", "updated_at": now_iso()}})
                         logging.info(f"Student membership expired: {m.get('name')} ({m.get('membership_id')})")
                 except (ValueError, KeyError, TypeError):
                     pass
@@ -7390,14 +7680,15 @@ async def student_expiry_checker():
             for m in near_expiry:
                 try:
                     vend = datetime.fromisoformat(m["validity_end"].replace("Z", "+00:00"))
+                    if vend.tzinfo is None: vend = vend.replace(tzinfo=timezone.utc)
                     if now < vend <= three_months_ahead:
                         # Check if reminder already sent this month
                         month_key = now.strftime("%Y-%m")
                         last_reminder = m.get("last_expiry_reminder", "")
-                        if last_reminder == month_key:
+                        if last_reminder == month_key and m.get("last_expiry_whatsapp")==month_key:
                             continue
                         # Send expiry reminder email
-                        if m.get("email") and smtp_settings:
+                        if m.get("email") and smtp_settings and last_reminder != month_key:
                             days_left = (vend - now).days
                             variables = {
                                 "member_name": _full_name(m),
@@ -7410,7 +7701,7 @@ async def student_expiry_checker():
                             await db.members.update_one({"id": m["id"]}, {"$set": {"last_expiry_reminder": month_key}})
                             logging.info(f"Expiry reminder sent to {m.get('name')} - {days_left} days left")
                         # Send WhatsApp reminder
-                        if m.get("phone"):
+                        if m.get("phone") and (await db.members.update_one({"id":m["id"],"last_expiry_whatsapp":{"$ne":month_key}},{"$set":{"last_expiry_whatsapp":month_key}})).modified_count:
                             await send_whatsapp_notification(m["phone"], "membership_expiry", {
                                 "name": _full_name(m),
                                 "membership_id": m.get("membership_id", ""),
@@ -7425,185 +7716,253 @@ async def student_expiry_checker():
         await asyncio.sleep(86400)
 
 
-@api_router.post("/admin/members/{member_id}/upgrade")
-async def upgrade_student_to_academic(member_id: str, data: dict, background_tasks: BackgroundTasks, admin=Depends(get_current_admin)):
-    """Upgrade a student member to academic (or other) membership"""
-    member = await db.members.find_one({"id": member_id}, {"_id": 0})
-    if not member:
-        raise HTTPException(404, "Member not found")
-    new_type = data.get("new_type", "academic")
-    # Generate new membership ID for the new type
-    new_membership_id = await generate_membership_id(new_type)
-    old_membership_id = member.get("membership_id", "")
-    update = {
-        "membership_type": new_type,
-        "membership_id": new_membership_id,
-        "status": "approved",
-        "upgraded_from": old_membership_id,
-        "validity_start": "",
-        "validity_end": "",
-        "college_id_verified": member.get("college_id_verified", False),
-        "approved_at": now_iso(),
-        "updated_at": now_iso(),
-    }
-    await db.members.update_one({"id": member_id}, {"$set": update})
-    return {"message": f"Member upgraded from Student to {await _configured_membership_label(new_type)}", "new_membership_id": new_membership_id}
-
-
 @api_router.put("/admin/members/{member_id}/verify-college-id")
-async def verify_college_id(member_id: str, admin=Depends(get_current_admin)):
+async def verify_college_id(member_id: str, data: dict, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
     """Mark student's college ID as verified"""
     member = await db.members.find_one({"id": member_id}, {"_id": 0})
     if not member:
         raise HTTPException(status_code=404, detail="Member not found")
     if not await is_student_membership(member.get("membership_type")):
         raise HTTPException(status_code=400, detail="Only student members can have college ID verified")
-    if not member.get("college_id_url"):
-        raise HTTPException(status_code=400, detail="No college ID uploaded for this member")
-    result = await db.members.update_one({"id": member_id}, {"$set": {"college_id_verified": True, "updated_at": now_iso()}})
+    if member.get("replacement_pending") or not member.get("college_id_url"):
+        raise HTTPException(409, "Wait for a current college ID")
+    if data.get("reference")!=member.get("college_id_url"):
+        raise HTTPException(409,"The document changed. Review the latest version")
+    result = await db.members.update_one({"id":member_id,"college_id_url":member["college_id_url"],"replacement_pending":{"$ne":True}},
+        {"$set":{"college_id_verified":True,"updated_at":now_iso()}})
+    if not result.matched_count:
+        raise HTTPException(409,"Document changed")
+    await record_member_action(admin,"verify-student-document",member_id)
     logging.info(f"Verify college ID: member_id={member_id}, matched={result.matched_count}, modified={result.modified_count}")
     return {"message": "College ID verified", "member_id": member_id}
 
 
+async def send_member_link(member):
+    import secrets
+    token = secrets.token_urlsafe(32)
+    expires = datetime.now(timezone.utc) + timedelta(minutes=30)
+    await db.member_links.create_index("expires", expireAfterSeconds=0)
+    key = event_token_hash(token)
+    await db.member_links.insert_one({"_id": key, "member_id": member["id"], "email": member["email"], "expires": expires})
+    settings = await db.smtp_settings.find_one({}, {"_id":0})
+    url = "https://idsea.in/upgrade#access=" + token
+    sent = await asyncio.to_thread(send_email_smtp, [member["email"]], "IDSEA membership access",
+        f'<p>Use this link to complete your details, replace a requested ID, review payment or manage membership.</p><p><a href="{url}">Open IDSEA membership</a></p><p>Expires in 30 minutes. Do not forward this message.</p>', settings)
+    if not sent:
+        await db.member_links.delete_one({"_id":key})
+    return sent
+
+
+@api_router.post("/public/member-access")
+async def request_member_access(data: dict, background_tasks: BackgroundTasks, request: Request):
+    email = str(data.get("email") or "").strip().lower()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or len(email)>254:
+        raise HTTPException(400, "Enter a valid email")
+    response = {"message":"If this email is registered, a private link will arrive shortly. Check spam or contact IDSEA."}
+    now = datetime.now(timezone.utc)
+    await db.member_link_limits.create_index("expires", expireAfterSeconds=0)
+    for raw, maximum in ((request.client.host if request.client else "local", 60), (email, 2)):
+        counter = await db.member_link_limits.find_one_and_update(
+            {"_id": event_token_hash(raw + str(int(now.timestamp())//300))},
+            {"$inc":{"n":1},"$set":{"expires":now+timedelta(minutes=10)}},upsert=True,return_document=True)
+        if counter["n"] > maximum:
+            return response
+    matches = await db.members.find({"email":re.compile("^"+re.escape(email)+"$",re.I)},{"_id":0}).to_list(2)
+    if len(matches)==1:
+        background_tasks.add_task(send_member_link, matches[0])
+    return response
+
+
+async def authorised_member(token):
+    link = await db.member_links.find_one({"_id":event_token_hash(str(token)), "expires":{"$gt":datetime.now(timezone.utc)}})
+    if link:
+        member = await db.members.find_one({"id":link["member_id"],"email":link["email"]},{"_id":0})
+        if member:
+            return member
+    raise HTTPException(401, "Request a fresh membership link")
+
+
 @api_router.put("/admin/members/{member_id}/request-reupload-college-id")
-async def request_reupload_college_id(member_id: str, background_tasks: BackgroundTasks, admin=Depends(get_current_admin)):
-    """Request student to re-upload their college ID"""
-    member = await db.members.find_one({"id": member_id}, {"_id": 0})
-    if not member:
-        raise HTTPException(status_code=404, detail="Member not found")
-    await db.members.update_one({"id": member_id}, {"$set": {"college_id_verified": False, "college_id_url": "", "updated_at": now_iso()}})
-    # Send email notification to student
-    if member.get("email"):
-        smtp_settings = await db.smtp_settings.find_one({}, {"_id": 0})
-        member_name = f"{member.get('prefix', '')} {member.get('name', '')}".strip()
-        email_body = f"""<div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-  <div style="background: #0c3c60; padding: 24px; text-align: center;">
-    <h1 style="color: white; margin: 0; font-size: 20px;">College ID Re-upload Required</h1>
-  </div>
-  <div style="padding: 28px; background: white;">
-    <p style="font-size: 15px; color: #374151;">Dear {member_name},</p>
-    <p style="font-size: 14px; color: #374151; line-height: 1.7;">Your college ID document could not be verified. Please re-upload a clear, valid college/university ID card to complete your student membership verification.</p>
-    <p style="font-size: 14px; color: #374151; line-height: 1.7;">You can re-upload your college ID by visiting our membership portal.</p>
-    <p style="font-size: 14px; color: #6b7280; margin-top: 24px;">Regards,<br/>IDSEA Team</p>
-  </div>
-  <div style="padding: 16px; background: #f8fafc; text-align: center; font-size: 11px; color: #9ca3af;">
-    Developed by ANIMitra Softwares | www.idsea.in
-  </div>
-</div>"""
-        async def _send():
-            try:
-                host = smtp_settings.get("smtp_host", SMTP_HOST) if smtp_settings else SMTP_HOST
-                port = int(smtp_settings.get("smtp_port", SMTP_PORT_VAL) if smtp_settings else SMTP_PORT_VAL)
-                user = smtp_settings.get("smtp_user", SMTP_USER) if smtp_settings else SMTP_USER
-                passwd = smtp_settings.get("smtp_pass", SMTP_PASS) if smtp_settings else SMTP_PASS
-                from_email = smtp_settings.get("from_email", FROM_EMAIL) if smtp_settings else FROM_EMAIL
-                if not host or not user: return
-                msg = MIMEMultipart('mixed')
-                msg['Subject'] = "IDSEA - College ID Re-upload Required"
-                msg['From'] = f"IDSEA <{from_email}>"
-                msg['To'] = member["email"]
-                msg.attach(MIMEText(email_body, 'html'))
-                with smtplib.SMTP(host, port) as server:
-                    server.starttls()
-                    server.login(user, passwd)
-                    server.sendmail(from_email, [member["email"]], msg.as_string())
-            except Exception as e:
-                logging.error(f"Reupload email error: {e}")
-        background_tasks.add_task(_send)
-    return {"message": "Re-upload requested, student notified", "member_id": member_id}
+async def request_reupload_college_id(member_id: str, admin=Depends(get_current_admin)):
+    check_permission(admin,"members")
+    member = await db.members.find_one({"id":member_id},{"_id":0})
+    if not member or not member.get("email"):
+        raise HTTPException(404, "Member email missing")
+    if not await send_member_link(member):
+        raise HTTPException(503, "Email failed. Existing documents retained")
+    await db.members.update_one({"id":member_id},{"$set":{"replacement_pending":True,"updated_at":now_iso()}})
+    await record_member_action(admin,"completion-link",member_id)
+    return {"message":"Completion link emailed. Existing documents retained."}
+
+
+def renewal_available(member, plan):
+    return (member.get("status") in ("expired","approved") and bool(member.get("validity_end"))
+            and int(plan.get("validity_months") or 0)>0)
+
+
+def upgrade_available(member, plan):
+    return (member.get("status") in ("approved","expired")
+            and membership_student_format(member.get("membership_type"),plan))
 
 
 @api_router.post("/public/membership-lookup")
 async def public_membership_lookup(data: dict):
-    """Look up membership by ID for self-service upgrade/renewal"""
-    mid = data.get("membership_id", "").strip()
-    if not mid:
-        raise HTTPException(400, "Membership ID required")
-    member = await db.members.find_one({"membership_id": mid}, {"_id": 0})
-    if not member:
-        raise HTTPException(404, "Membership not found")
-    # Return limited info for public
-    is_student = member.get("membership_type", "") in ("student", "students_membership")
-    return {
-        "id": member["id"],
-        "name": _full_name(member),
-        "email": member.get("email", ""),
-        "membership_id": member.get("membership_id", ""),
-        "membership_type": await _configured_membership_label(member.get("membership_type", "")),
-        "membership_type_key": member.get("membership_type", ""),
-        "status": member.get("status", ""),
-        "is_student": is_student,
-        "validity_start": member.get("validity_start", ""),
-        "validity_end": member.get("validity_end", ""),
-        "can_upgrade": is_student and member.get("status") in ("approved", "expired"),
-    }
+    m = await authorised_member(data.get("access"))
+    plan = await enabled_plan(m["membership_type"])
+    academic = resolve_membership_plan("academic",await public_get_membership_plans())
+    pending = await db.upgrade_requests.find_one({"member_id":m["id"],"status":{"$in":["pending","processing"]}})
+    fields = ("id","name","prefix","email","phone","organization","qualification","specialization","farm_name",
+              "permanent_address","contact_address","contact_same_as_permanent","state","country",
+              "membership_id","status","validity_end","payment_status","year_of_study","graduation_year","enrollment_number")
+    return {**{key:m.get(key) for key in fields if m.get(key) is not None}, "plan":plan,
+        "membership_type":m["membership_type"], "academic":academic, "request_pending":bool(pending),
+        "can_upgrade":bool(academic) and upgrade_available(m,plan), "can_renew":renewal_available(m,plan),
+        "needs_details":bool(m.get("completion_required") or m.get("replacement_pending")
+            or (membership_student_format(m["membership_type"],plan) and not m.get("college_id_url"))
+            or (international_plan(plan) and not m.get("identity_proof_url"))),
+        "event_billing":bool(m.get("source_registration_id"))}
+
+
+@api_router.post("/public/membership-complete")
+async def complete_membership(data: MemberCreate, request: Request):
+    member = await authorised_member(request.headers.get("x-member-access"))
+    plan = await enabled_plan(member["membership_type"])
+    if data.membership_type != plan["key"] or member["email"].lower()!=data.email.strip().lower():
+        raise HTTPException(400,"Use the original email and plan")
+    required = member.get("completion_required") or member.get("replacement_pending")
+    student = membership_student_format(member["membership_type"],plan)
+    international = international_plan(plan)
+    if not (required or (student and not member.get("college_id_url")) or (international and not member.get("identity_proof_url"))):
+        raise HTTPException(409,"Details already submitted")
+    if not re.fullmatch(r"/api/uploads/member_[0-9a-f]{12}\.(jpg|jpeg|png|webp)",data.photo_url or "") or not data.name.strip() or not data.phone:
+        raise HTTPException(400,"Complete your profile and photo")
+    changes = {k:v for k,v in data.model_dump().items() if k in (
+        "prefix","name","phone","qualification","specialization","organization","farm_name","permanent_address",
+        "contact_address","contact_same_as_permanent","state","country","photo_url")}
+    if student:
+        validate_student_application(data)
+        await claim_student_card(data.college_id_url,member["id"])
+        changes.update(college_id_url=data.college_id_url, college_id_verified=False, year_of_study=data.year_of_study,
+                       enrollment_number=data.enrollment_number,graduation_year=data.graduation_year)
+    if international:
+        ref = data.identity_proof_url or ""
+        if not re.fullmatch(r"private:[0-9a-f]{32}",ref) or not (data.permanent_address or {}).get("country"):
+            raise HTTPException(400,"Upload identity proof and enter your country")
+        result = await db.membership_identity_docs.update_one(
+            {"_id":ref[8:], "kind":{"$ne":"college"}, "member_id":{"$exists":False},"expires_at":{"$gt":datetime.now(timezone.utc)}},
+            {"$set":{"member_id":member["id"]},"$unset":{"expires_at":""}})
+        if not result.matched_count:
+            raise HTTPException(409,"Upload a fresh PDF")
+        changes["identity_proof_url"]=ref
+    changes.update(completion_required=False,replacement_pending=False,updated_at=now_iso())
+    if member["status"]=="approved":
+        changes["status"]="pending"
+    result = await db.members.update_one({"id":member["id"],"membership_type":member["membership_type"],
+        "updated_at":member.get("updated_at")},{"$set":changes})
+    if not result.matched_count:
+        raise HTTPException(409,"Application changed. Refresh before continuing.")
+    return {"id":member["id"]}
 
 
 @api_router.post("/public/membership-upgrade")
 async def public_membership_upgrade_request(data: dict):
-    """Submit self-service upgrade request from Student to Academic"""
-    member_id = data.get("member_id", "").strip()
-    utr = data.get("utr_number", "").strip()
-    if not member_id:
-        raise HTTPException(400, "Member ID required")
-    member = await db.members.find_one({"id": member_id}, {"_id": 0})
-    if not member:
-        raise HTTPException(404, "Member not found")
-    if member.get("membership_type", "") not in ("student", "students_membership"):
-        raise HTTPException(400, "Only student memberships can be upgraded")
-    # Create upgrade request
-    req = {
-        "id": str(uuid.uuid4()),
-        "member_id": member_id,
-        "member_name": _full_name(member),
-        "old_membership_id": member.get("membership_id", ""),
-        "old_type": member.get("membership_type", ""),
-        "new_type": "academic",
-        "utr_number": utr,
-        "status": "pending",
-        "created_at": now_iso(),
-    }
-    await db.upgrade_requests.insert_one(req)
-    return {"message": "Upgrade request submitted. Admin will review and process your upgrade.", "request_id": req["id"]}
+    m = await authorised_member(data.get("access"))
+    kind = data.get("kind","upgrade")
+    plan = await enabled_plan(m["membership_type"])
+    if m.get("replacement_pending") or m.get("completion_required"):
+        raise HTTPException(409,"Complete the outstanding documents first")
+    if kind=="upgrade" and upgrade_available(m,plan):
+        target = await enabled_plan("academic")
+    elif kind=="renewal" and renewal_available(m,plan):
+        target = plan
+    else:
+        raise HTTPException(400,"Membership is not eligible")
+    utr = str(data.get("utr_number") or "").strip().upper()
+    if not utr or len(utr)>100 or not float(target.get("fee_inr") or 0)>0:
+        raise HTTPException(400,"Check payment reference and configured INR fee")
+    if await db.payments.find_one({"utr_number":utr}) or await db.upgrade_requests.find_one({"member_id":m["id"],"status":{"$in":["pending","processing"]}}):
+        raise HTTPException(409,"Reference used or a request is pending")
+    req = {"_id":event_token_hash(m["id"]+"|"+str(m.get("membership_id"))+"|"+str(m.get("validity_end"))),
+           "id":str(uuid.uuid4()), "member_id":m["id"],"member_name":_full_name(m),"kind":kind,
+           "old_membership_id":m.get("membership_id"),"old_type":m["membership_type"],"new_type":target["key"],
+           "amount":float(target["fee_inr"]),"utr_number":utr,"status":"pending","created_at":now_iso()}
+    try:
+        await db.upgrade_requests.insert_one(req)
+    except DuplicateKeyError:
+        prior = await db.upgrade_requests.replace_one({"_id":req["_id"],"status":"rejected"},req)
+        if not prior.matched_count:
+            raise HTTPException(409,"Request already recorded")
+    return {"message":"Submitted for payment verification"}
 
 
 @api_router.get("/admin/upgrade-requests")
 async def admin_get_upgrade_requests(admin=Depends(get_current_admin)):
-    reqs = await db.upgrade_requests.find({}, {"_id": 0}).sort("created_at", -1).to_list(200)
-    return reqs
+    check_permission(admin,"members")
+    return await db.upgrade_requests.find({"status":{"$in":["pending","processing"]}},{"_id":0}).sort("created_at",1).to_list(None)
 
 
 @api_router.post("/admin/upgrade-requests/{req_id}/approve")
 async def admin_approve_upgrade(req_id: str, background_tasks: BackgroundTasks, admin=Depends(get_current_admin)):
-    req = await db.upgrade_requests.find_one({"id": req_id}, {"_id": 0})
+    check_permission(admin,"members")
+    check_permission(admin,"payments")
+    req = await db.upgrade_requests.find_one({"id":req_id,"status":"pending"})
     if not req:
-        raise HTTPException(404, "Request not found")
-    member = await db.members.find_one({"id": req["member_id"]}, {"_id": 0})
-    if not member:
-        raise HTTPException(404, "Member not found")
-    new_membership_id = await generate_membership_id("academic")
-    update = {
-        "membership_type": "academic",
-        "membership_id": new_membership_id,
-        "status": "approved",
-        "upgraded_from": member.get("membership_id", ""),
-        "validity_start": "", "validity_end": "",
-        "approved_at": now_iso(), "updated_at": now_iso(),
-    }
-    await db.members.update_one({"id": req["member_id"]}, {"$set": update})
-    await db.upgrade_requests.update_one({"id": req_id}, {"$set": {"status": "approved", "new_membership_id": new_membership_id, "processed_at": now_iso()}})
-    # Send notification
+        raise HTTPException(409,"Request already processed")
+    member = await db.members.find_one({"id":req["member_id"],"membership_id":req["old_membership_id"]})
+    if not member or member.get("replacement_pending") or member.get("completion_required"):
+        raise HTTPException(409,"Check current membership and documents")
+    old = await enabled_plan(member["membership_type"])
+    renewal = req.get("kind")=="renewal"
+    if renewal and membership_student_format(member["membership_type"],old) and not member.get("college_id_verified"):
+        raise HTTPException(409,"Verify the student ID before renewal")
+    if not (renewal_available(member,old) if renewal else upgrade_available(member,old)):
+        raise HTTPException(409,"Member no longer eligible")
+    target = old if renewal else await enabled_plan("academic")
+    fee = float(target.get("fee_inr") or 0)
+    utr = str(req.get("utr_number") or "").strip().upper()
+    if not utr or not fee>0 or fee!=req.get("amount",fee) or await db.payments.find_one({"utr_number":utr}):
+        raise HTTPException(409,"Review fee or duplicate payment reference")
+    start = datetime.now(timezone.utc)
+    if renewal:
+        end=datetime.fromisoformat(member["validity_end"].replace("Z","+00:00"))
+        start=max(start,end if end.tzinfo else end.replace(tzinfo=timezone.utc))
+    updates = await membership_validity_fields(target["key"],start)
+    if not renewal:
+        updates.update(upgraded_from=member["membership_id"],membership_id=await generate_membership_id(target["key"]))
+    updates.update(status="approved",membership_type=target["key"],payment_status="paid",amount_paid=fee,
+                   payment_currency="INR",updated_at=now_iso(),application_form_profile=membership_form_profile(target))
+    claim = await db.upgrade_requests.update_one({"id":req_id,"status":"pending"},{"$set":{"status":"processing","actor":admin.get("id")}})
+    if not claim.modified_count:
+        raise HTTPException(409,"Already processing")
+    receipt = Payment(member_id=member["id"],member_name=_full_name(member),member_email=member["email"],
+        membership_type=target["key"],purpose=req.get("kind","upgrade"),amount=fee,payment_method="bank_transfer",utr_number=utr,status="paid").model_dump()
+    receipt["_id"]="term:"+event_token_hash(utr)
+    try:
+        await db.payments.insert_one(receipt)
+    except DuplicateKeyError:
+        await db.upgrade_requests.update_one({"id":req_id},{"$set":{"status":"pending"}})
+        raise HTTPException(409,"Payment reference already used")
+    changed = await db.members.update_one({"id":member["id"],"status":member["status"],"membership_id":member["membership_id"],
+        "validity_end":member.get("validity_end")},{"$set":updates})
+    if not changed.matched_count:
+        await db.payments.delete_one({"_id":receipt["_id"],"id":receipt["id"]})
+        await db.upgrade_requests.update_one({"id":req_id},{"$set":{"status":"pending"}})
+        raise HTTPException(409,"Membership changed during review")
+    await db.upgrade_requests.update_one({"id":req_id},{"$set":{"status":"approved","processed_at":now_iso(),"new_membership_id":updates.get("membership_id",member["membership_id"])}})
+    await record_member_action(admin,req.get("kind","upgrade"),member["id"])
     if member.get("email"):
-        variables = {"member_name": _full_name(member), "old_membership_id": member.get("membership_id",""), "new_membership_id": new_membership_id, "membership_type": "Academic"}
-        background_tasks.add_task(send_templated_email, "membership_approved", [member["email"]], variables, [])
-    return {"message": f"Upgrade approved. New ID: {new_membership_id}", "new_membership_id": new_membership_id}
+        background_tasks.add_task(send_templated_email,"membership_approved",[member["email"]],{"member_name":_full_name(member),"membership_id":updates.get("membership_id",member["membership_id"]),"membership_type":target.get("label",target["key"])},[])
+    return {"message":"Payment verified and membership updated"}
 
 
 @api_router.post("/admin/upgrade-requests/{req_id}/reject")
 async def admin_reject_upgrade(req_id: str, admin=Depends(get_current_admin)):
-    await db.upgrade_requests.update_one({"id": req_id}, {"$set": {"status": "rejected", "processed_at": now_iso()}})
-    return {"message": "Upgrade request rejected"}
-
+    check_permission(admin,"members")
+    result=await db.upgrade_requests.update_one({"id":req_id,"status":"pending"},{"$set":{"status":"rejected","processed_at":now_iso(),"actor":admin.get("id")}})
+    if not result.modified_count:
+        raise HTTPException(409,"Already processed")
+    return {"message":"Rejected"}
 
 
 

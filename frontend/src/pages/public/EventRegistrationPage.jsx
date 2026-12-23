@@ -592,7 +592,7 @@ export default function EventRegistrationPage() {
                   <div style={{ background: 'white', borderRadius: '16px', padding: '24px', boxShadow: '0 4px 12px rgba(0,0,0,0.06)' }}>
                     <h4 style={{ fontFamily: 'Poppins', fontSize: '15px', fontWeight: 700, color: '#0c3c60', marginBottom: '14px' }}>Become an IDSEA Member</h4>
                     <p style={{ fontSize: '12px', color: '#6b7280', marginBottom: '12px' }}>Non-members, students & international delegates can apply for membership during registration</p>
-                    {info.membership_plans.filter(p => p.enabled !== false).map((plan, idx) => (
+                    {info.membership_plans.filter(p => p.enabled !== false && (isInternational?p.fee_usd:p.fee_inr)>0).map((plan, idx) => (
                       <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 14px', background: '#f8fafc', borderRadius: '8px', marginBottom: '8px' }}>
                         <span style={{ fontFamily: 'Poppins', fontWeight: 600, fontSize: '14px', color: '#111827' }}>{plan.label}</span>
                         <span style={{ fontFamily: 'Poppins', fontWeight: 800, fontSize: '15px', color: '#1e7a4d' }}>
@@ -949,9 +949,10 @@ export default function EventRegistrationPage() {
                         data-testid="wants-membership" style={{ width: '16px', height: '16px' }} />
                       <UserPlus size={16} /> I also want to become an IDSEA Member
                     </label>
+                    {wantsMembership && <p>One payment covers registration and membership. Complete the membership form through the link sent to your email. Existing applicants should leave this unchecked.</p>}
                     {wantsMembership && (
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: '10px' }}>
-                        {info.membership_plans.filter(p => p.enabled !== false).map((plan, idx) => {
+                        {info.membership_plans.filter(p => p.enabled !== false && (isInternational?p.fee_usd:p.fee_inr)>0).map((plan, idx) => {
                           const planFee = isInternational ? (plan.fee_usd || 0) : (plan.fee_inr || 0);
                           return (
                             <button key={idx} onClick={() => setMembershipType(plan.key)} data-testid={`membership-${plan.key}`}

@@ -75,7 +75,7 @@ export default function PaymentsAdmin() {
       showToast('Payment recorded'); setShowAddModal(false); load();
       setForm({ member_name: '', member_email: '', membership_type: 'academic', amount: '', payment_method: 'manual', purpose: 'membership', notes: '', member_id: '', utr_number: '' });
       setPayerSelected(false); setPayerSearch(''); setPayerResults([]);
-    } catch { showToast('Error recording payment'); }
+    } catch (e) { showToast(e.response?.data?.detail || 'Error recording payment'); }
   };
 
   const searchPayers = async (q) => {
@@ -124,11 +124,29 @@ export default function PaymentsAdmin() {
     } catch { showToast('Delete failed'); }
   };
 
+  const gatewayReceipt = Boolean(refundModal?.razorpay_order_id);
+  const [refundBusy,setRefundBusy]=useState(false);
+  const gatewayRefund = async mode => {
+    if(refundBusy || !refundModal)return;
+    const id=refundModal.razorpay_payment_id;
+    if(mode==='gateway' && window.prompt('Return '+money(refundModal)+' to the original payment method for '+refundModal.member_name+'? Type '+id+' to confirm.')!==id)return;
+    setRefundBusy(true);
+    try{
+      const {data}=await axios.post(API+'/admin/payments/'+refundModal.id+'/refund',{
+        mode, reference:refundNotes.trim(), confirm:id, currency:refundModal.currency || 'INR',
+        amount_minor:Math.round(refundModal.amount*100)
+      },{headers});
+      showToast(data.message+' · '+data.reference);setRefundModal(null);load();
+    }catch(err){showToast(err.response?.data?.detail || 'Check gateway status');load();setRefundModal(null);}
+    finally{setRefundBusy(false);}
+  };
   const handleRefund = async () => {
     if (!refundModal) return;
+    if(!refundNotes.trim()) {showToast('Enter the external refund reference');return;}
+    if(!window.confirm('Confirm the money has already been returned outside IDSEA?'))return;
     try {
-      await axios.post(`${API}/admin/payments/${refundModal.id}/refund`, { notes: refundNotes }, { headers });
-      showToast('Payment refunded'); setRefundModal(null); setRefundNotes(''); load();
+      await axios.post(`${API}/admin/payments/${refundModal.id}/refund`, { notes: refundNotes, external_confirmation:true }, { headers });
+      showToast('External refund recorded'); setRefundModal(null); setRefundNotes(''); load();
     } catch { showToast('Refund failed'); }
   };
 
@@ -143,9 +161,11 @@ export default function PaymentsAdmin() {
     return true;
   });
 
-  const totalRevenue = payments.filter(p => p.status === 'paid').reduce((sum, p) => sum + (p.amount || 0), 0);
+  const money = p => (p.currency==='USD'?'$':'₹')+Number(p.amount || 0).toLocaleString();
+  const totals = status => ['INR','USD'].map(currency=>money({currency,amount:payments.filter(p=>p.status===status && (p.currency||'INR')===currency).reduce((n,p)=>n+Number(p.amount||0),0)})).join(' / ');
+  const totalRevenue=totals('paid');
   const pendingVerification = payments.filter(p => p.status === 'verification_pending').length;
-  const refundedTotal = payments.filter(p => p.status === 'refunded').reduce((sum, p) => sum + (p.amount || 0), 0);
+  const refundedTotal=totals('refunded');
 
   const StatusBadge = ({ status }) => {
     const s = STATUS_STYLES[status] || STATUS_STYLES.pending;
@@ -172,11 +192,11 @@ export default function PaymentsAdmin() {
       {/* Stats */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '14px', marginBottom: '20px' }}>
         {[
-          { label: 'Total Revenue', value: `₹${totalRevenue.toLocaleString()}`, color: '#1e7a4d', bg: '#d1fae5' },
+          { label: 'Total Revenue', value: totalRevenue, color: '#1e7a4d', bg: '#d1fae5' },
           { label: 'Total Payments', value: payments.length, color: '#0c3c60', bg: '#dbeafe' },
           { label: 'Awaiting Verification', value: pendingVerification, color: '#1e40af', bg: '#dbeafe' },
           { label: 'Paid', value: payments.filter(p => p.status === 'paid').length, color: '#1e7a4d', bg: '#d1fae5' },
-          { label: 'Refunded', value: `₹${refundedTotal.toLocaleString()}`, color: '#6b21a8', bg: '#f3e8ff' },
+          { label: 'Refunded', value: refundedTotal, color: '#6b21a8', bg: '#f3e8ff' },
         ].map(({ label, value, color, bg }) => (
           <div key={label} className="stat-card">
             <div style={{ width: '36px', height: '36px', borderRadius: '8px', background: bg, display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '10px' }}>
@@ -241,7 +261,7 @@ export default function PaymentsAdmin() {
                       {p.membership_type && <div style={{ fontSize: '11px', color: '#9ca3af' }}>{p.membership_type}</div>}
                     </td>
                     <td style={{ fontWeight: 700, color: p.status === 'refunded' ? '#6b21a8' : '#1e7a4d', fontFamily: 'Poppins', whiteSpace: 'nowrap' }}>
-                      {p.status === 'refunded' ? <s>₹{p.amount?.toLocaleString()}</s> : `₹${p.amount?.toLocaleString()}`}
+                      {p.status === 'refunded' ? <s>{money(p)}</s> : money(p)}
                     </td>
                     <td><MethodBadge method={p.payment_method} /></td>
                     <td style={{ fontSize: '12px', maxWidth: '200px' }}>
@@ -286,7 +306,7 @@ export default function PaymentsAdmin() {
                         )}
                         {/* Refund (only for paid) */}
                         {p.status === 'paid' && (
-                          <button onClick={() => { setRefundModal(p); setRefundNotes(''); }} title="Refund" data-testid={`refund-${p.id}`}
+                          <button onClick={() => { setRefundModal(p); setRefundNotes(''); }} title={p.razorpay_order_id?"Manage Razorpay refund":"Record external refund"} data-testid={`refund-${p.id}`}
                             style={{ background: '#f3e8ff', color: '#6b21a8', border: 'none', padding: '5px 8px', borderRadius: '4px', cursor: 'pointer', fontSize: '11px', fontWeight: 700 }}>
                             <RotateCcw size={13} />
                           </button>
@@ -330,7 +350,7 @@ export default function PaymentsAdmin() {
                 ['Email', detailModal.member_email],
                 ['Purpose', (detailModal.purpose || 'membership').replace('_', ' ')],
                 ['Membership Type', detailModal.membership_type],
-                ['Amount', `₹${detailModal.amount?.toLocaleString()}`],
+                ['Amount', money(detailModal)],
                 ['Method', METHOD_LABELS[detailModal.payment_method] || detailModal.payment_method],
                 ['Status', detailModal.status],
                 ...(detailModal.razorpay_order_id ? [['Razorpay Order ID', detailModal.razorpay_order_id]] : []),
@@ -366,7 +386,7 @@ export default function PaymentsAdmin() {
             </div>
             <div className="form-group"><label className="form-label">Payer Name</label><input value={editForm.member_name} onChange={e => setEditForm(f => ({ ...f, member_name: e.target.value }))} className="form-input" /></div>
             <div className="form-group"><label className="form-label">Email</label><input value={editForm.member_email} onChange={e => setEditForm(f => ({ ...f, member_email: e.target.value }))} className="form-input" /></div>
-            <div className="form-group"><label className="form-label">Amount (₹)</label><input type="number" value={editForm.amount} onChange={e => setEditForm(f => ({ ...f, amount: e.target.value }))} className="form-input" /></div>
+            <div className="form-group"><label className="form-label">Amount ({editForm.currency || "original currency"})</label><input type="number" value={editForm.amount} onChange={e => setEditForm(f => ({ ...f, amount: e.target.value }))} className="form-input" /></div>
             <div className="form-group"><label className="form-label">UTR / Transaction Reference</label><input value={editForm.utr_number} onChange={e => setEditForm(f => ({ ...f, utr_number: e.target.value }))} className="form-input" placeholder="Enter correct UTR" data-testid="edit-utr" /></div>
             <div className="form-group"><label className="form-label">Notes</label><textarea value={editForm.notes} onChange={e => setEditForm(f => ({ ...f, notes: e.target.value }))} className="form-textarea" rows={2} placeholder="Admin notes..." /></div>
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '16px' }}>
@@ -387,15 +407,23 @@ export default function PaymentsAdmin() {
             </div>
             <div style={{ background: '#f3e8ff', padding: '16px', borderRadius: '10px', marginBottom: '16px' }}>
               <div style={{ fontSize: '14px', color: '#374151' }}><strong>{refundModal.member_name}</strong></div>
-              <div style={{ fontSize: '13px', color: '#6b7280' }}>Amount: <strong style={{ color: '#6b21a8' }}>₹{refundModal.amount?.toLocaleString()}</strong></div>
+              <div style={{ fontSize: '13px', color: '#6b7280' }}>Amount: <strong style={{ color: '#6b21a8' }}>{money(refundModal)}</strong></div>
               <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '4px' }}>Method: {METHOD_LABELS[refundModal.payment_method] || refundModal.payment_method}</div>
             </div>
-            <div className="form-group"><label className="form-label">Refund Notes</label><textarea value={refundNotes} onChange={e => setRefundNotes(e.target.value)} className="form-textarea" rows={2} placeholder="Reason for refund..." data-testid="refund-notes" /></div>
-            <p style={{ fontSize: '12px', color: '#991b1b', marginBottom: '12px' }}>This will mark the payment as refunded and update linked event/membership registration status.</p>
+            {gatewayReceipt ? <>
+              <p>Razorpay · {refundModal.razorpay_payment_id} · {refundModal.refund_status || 'No refund recorded'}</p>
+              <p>Super Admin only. Issuing a full refund returns money to the original payment method.</p>
+              {!['submitting','pending','review'].includes(refundModal.refund_status) &&
+                <button className="btn-primary" disabled={refundBusy} onClick={()=>gatewayRefund('gateway')}>Issue full refund {money(refundModal)}</button>}
+              <label style={{display:'block',margin:'16px 0'}}>Existing refund ID<input className="form-input" value={refundModal.gateway_refund_id || refundNotes} onChange={e=>setRefundNotes(e.target.value)}/></label>
+              <button className="btn-secondary" disabled={refundBusy} onClick={()=>gatewayRefund('check')}>Check refund status</button>
+            </> : <>
+            <div className="form-group"><label className="form-label">External refund reference</label><textarea value={refundNotes} onChange={e => setRefundNotes(e.target.value)} className="form-textarea" rows={2} placeholder="Reason for refund..." data-testid="refund-notes" /></div>
+            <p style={{ fontSize: '12px', color: '#991b1b', marginBottom: '12px' }}>No money will be transferred. This will record an external refund and update linked event/membership registration status.</p>
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
               <button onClick={() => setRefundModal(null)} className="btn-secondary">Cancel</button>
-              <button onClick={handleRefund} className="btn-primary" data-testid="confirm-refund-btn" style={{ background: '#6b21a8' }}>Confirm Refund</button>
-            </div>
+              <button onClick={handleRefund} className="btn-primary" data-testid="confirm-refund-btn" style={{ background: '#6b21a8' }}>Record external refund</button>
+            </div></>}
           </div>
         </div>
       )}
@@ -469,7 +497,7 @@ export default function PaymentsAdmin() {
 
             {/* Amount */}
             <div className="form-group" style={{ marginTop: '10px' }}>
-              <label className="form-label">Amount (₹) *</label>
+              <label className="form-label">Currency</label><select className="form-select" value={form.currency || 'INR'} onChange={e=>setForm({...form,currency:e.target.value})}><option>INR</option><option>USD</option></select><label className="form-label">Amount *</label>
               <input type="number" value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} className="form-input" placeholder="Enter amount" data-testid="add-amount" style={{ fontSize: '16px', fontWeight: 700 }} />
             </div>
 
@@ -516,6 +544,7 @@ export default function PaymentsAdmin() {
               </div>
               <div className="form-group" style={{ margin: 0 }}>
                 <label className="form-label">Membership Type</label>
+                {form.purpose==='event_registration' && <label>Event registration ID<input className="form-input" value={form.event_registration_id || ''} onChange={e=>setForm({...form,event_registration_id:e.target.value})}/></label>}
                 <select value={form.membership_type} onChange={e => setForm({ ...form, membership_type: e.target.value })} className="form-select">
                   {planOptions(form.membership_type).map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
                 </select>

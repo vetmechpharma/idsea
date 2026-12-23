@@ -362,7 +362,7 @@ export default function MembershipAdmin() {
               </div>
               <div className="form-group">
                 <label className="form-label">Key (auto-generated if empty)</label>
-                <input value={form.key} onChange={e => setForm(f => ({ ...f, key: e.target.value }))} className="form-input" data-testid="plan-key-input" placeholder="e.g. academic" />
+                <input readOnly={Boolean(editPlan)} title="Existing plan keys are permanent" value={form.key} onChange={e => setForm(f => ({ ...f, key: e.target.value }))} className="form-input" data-testid="plan-key-input" placeholder="e.g. academic" />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                 <div className="form-group">

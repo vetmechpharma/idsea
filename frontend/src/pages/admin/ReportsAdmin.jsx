@@ -44,7 +44,7 @@ export default function ReportsAdmin() {
           { label: 'Approved', value: stats.approved_members, icon: Users, color: '#1e7a4d', bg: '#d1fae5' },
           { label: 'Pending', value: stats.pending_members, icon: Users, color: '#d97706', bg: '#fef3c7' },
           { label: 'New This Month', value: stats.new_this_month, icon: TrendingUp, color: '#7c3aed', bg: '#ede9fe' },
-          { label: 'Revenue', value: `₹${(stats.total_revenue || 0).toLocaleString()}`, icon: IndianRupee, color: '#1e7a4d', bg: '#d1fae5' },
+          { label: 'Revenue', value: `₹${(stats.total_revenue || 0).toLocaleString()} / $${(stats.revenue_by_currency?.USD || 0).toLocaleString()}`, icon: IndianRupee, color: '#1e7a4d', bg: '#d1fae5' },
           { label: 'Events', value: stats.events?.total || 0, icon: BarChart3, color: '#0c3c60', bg: '#dbeafe' },
         ].map(({ label, value, icon: Icon, color, bg }) => (
           <div key={label} className="stat-card" data-testid={`report-stat-${label.toLowerCase().replace(/\s+/g, '-')}`}>
@@ -102,7 +102,8 @@ export default function ReportsAdmin() {
                 <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
                 <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#6b7280' }} />
                 <YAxis tick={{ fontSize: 11, fill: '#6b7280' }} />
-                <Tooltip contentStyle={{ borderRadius: '8px', border: '1px solid #e5e7eb', fontSize: '12px' }} formatter={(v) => [`₹${v.toLocaleString()}`, 'Revenue']} />
+                <Tooltip contentStyle={{ borderRadius: '8px', border: '1px solid #e5e7eb', fontSize: '12px' }} formatter={(v,k) => [(k==='usd'?'$':'₹')+v.toLocaleString(), k==='usd'?'USD':'INR']} />
+                <Line type="monotone" dataKey="usd" stroke="#2563eb" strokeWidth={2} />
                 <Line type="monotone" dataKey="revenue" stroke="#1e7a4d" strokeWidth={2} dot={{ r: 4, fill: '#1e7a4d' }} />
               </LineChart>
             </ResponsiveContainer>

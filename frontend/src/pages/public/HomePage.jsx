@@ -1,3 +1,4 @@
+import { membershipFees } from '../../studentMembership';
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
@@ -114,7 +115,7 @@ export default function HomePage() {
 
   useEffect(() => {
     axios.get(`${API}/public/stats`).then(r => setStats(r.data)).catch(() => {});
-    axios.get(`${API}/public/member-stats`).then(r => setMemberStats(r.data)).catch(() => {});
+    axios.get(`${API}/public/member-stats?approved_only=true`).then(r => setMemberStats(r.data)).catch(() => {});
     axios.get(`${API}/public/events`).then(r => setEvents(r.data.slice(0, 3))).catch(() => {});
     axios.get(`${API}/public/news`).then(r => setNews(r.data.slice(0, 3))).catch(() => {});
     axios.get(`${API}/public/executive`).then(r => setExecutive(r.data.slice(0, 3))).catch(() => {});
@@ -274,7 +275,7 @@ export default function HomePage() {
             {plans.map((plan, idx) => {
               const color = PLAN_COLORS[idx % PLAN_COLORS.length];
               const bg = PLAN_BGS[idx % PLAN_BGS.length];
-              const feeStr = plan.key === 'international' ? `$${plan.fee_usd}` : `\u20B9${(plan.fee_inr || 0).toLocaleString()}`;
+              const feeStr = membershipFees(plan);
               const features = plan.features || [];
               const vm = plan.validity_months || 0;
               const validityLabel = vm > 0 ? (vm >= 12 ? `${Math.round(vm / 12)} Year${vm >= 24 ? 's' : ''} Membership` : `${vm} Month${vm > 1 ? 's' : ''} Membership`) : 'Lifetime Membership';

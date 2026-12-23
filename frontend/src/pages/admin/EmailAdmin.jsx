@@ -57,11 +57,11 @@ export default function EmailAdmin() {
     setSmtpLoading(false);
   };
 
+  const [plans,setPlans]=useState([]);
+  useEffect(()=>{axios.get(API+'/public/membership-plans').then(r=>setPlans(r.data)).catch(()=>setPlans([]));},[]);
   const GROUPS = [
     { value: 'all', label: 'All Approved Members' },
-    { value: 'academic', label: 'Academic Members' },
-    { value: 'entrepreneur', label: 'Entrepreneur Members' },
-    { value: 'corporate', label: 'Corporate Members' },
+    ...plans.map(p=>({ value:p.key,label:p.label || p.key })),
     { value: 'custom', label: 'Custom Recipients' },
   ];
 

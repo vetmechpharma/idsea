@@ -112,7 +112,7 @@ export default function DashboardPage() {
                     <div style={{ fontSize: '11px', color: '#9ca3af' }}>{p.membership_type}</div>
                   </div>
                   <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontWeight: 700, color: '#1e7a4d', fontSize: '14px', fontFamily: 'Poppins, sans-serif' }}>₹{p.amount?.toLocaleString()}</div>
+                    <div style={{ fontWeight: 700, color: '#1e7a4d', fontSize: '14px', fontFamily: 'Poppins, sans-serif' }}>{p.currency==='USD'?'$':'₹'}{p.amount?.toLocaleString()}</div>
                     <span className={`badge badge-${p.status}`}>{p.status}</span>
                   </div>
                 </div>

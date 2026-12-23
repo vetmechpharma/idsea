@@ -106,7 +106,7 @@ function InternationalAddressFields({ addr, which, onChange }) {
   );
 }
 
-export default function MembershipApplyPage() {
+export default function MembershipApplyPage({ recovery, onCompleted }) {
   const [step, setStep] = useState('form');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -136,7 +136,13 @@ export default function MembershipApplyPage() {
   });
 
   useEffect(() => {
-    axios.get(`${API}/public/membership-plans`).then(r => {
+    if (recovery) {
+      const { member } = recovery;
+      setPlans([member.plan]);
+      setForm(f=>({...f, ...Object.fromEntries(Object.entries(member).filter(([k])=>Object.hasOwn(f,k))),
+        membership_type:member.plan.key}));
+      setPlansLoading(false);
+    } else axios.get(`${API}/public/membership-plans`).then(r => {
       const activePlans = r.data || [];
       setPlans(activePlans);
       setForm(previous => activePlans.some(p => p.key === previous.membership_type) ? previous : { ...previous, membership_type: activePlans[0]?.key || '' });
@@ -145,7 +151,7 @@ export default function MembershipApplyPage() {
     axios.get(`${API}/public/cms`).then(r => {
       setTcContent(r.data?.terms_conditions || '');
     }).catch(() => {});
-  }, []);
+  }, [recovery]);
 
   const currentPlan = plans.find(p => p.key === form.membership_type);
   const isInternational = isInternationalPlan(form.membership_type, currentPlan);
@@ -293,6 +299,11 @@ export default function MembershipApplyPage() {
         payload.state = form.permanent_address?.state || '';
         payload.country = 'India';
       }
+      if (recovery) {
+        await axios.post(`${API}/public/membership-complete`, payload, { headers: {'X-Member-Access': recovery.access} });
+        onCompleted();
+        return null;
+      }
       const res = await axios.post(`${API}/public/members/apply`, payload);
       if (!res.data?.id) throw new Error('Application reference missing');
       setMemberId(res.data.id);
@@ -355,7 +366,7 @@ export default function MembershipApplyPage() {
           <div style={{ background: '#0c3c60', padding: '170px 24px 30px', textAlign: 'center', color: 'white' }}>
             <h1 style={{ fontFamily: 'Poppins', fontSize: 'clamp(20px,3vw,32px)', fontWeight: 800, marginBottom: '8px' }}>Complete Membership Payment</h1>
             <p style={{ fontSize: '14px', opacity: 0.8 }}>{form.prefix} {form.name} - {currentPlan?.label || form.membership_type}</p>
-            {isInternational && <div style={{ marginTop: '8px', background: 'rgba(255,255,255,0.15)', display: 'inline-block', padding: '4px 14px', borderRadius: '20px', fontSize: '12px', fontWeight: 600 }}>USD via Razorpay · INR via UPI / Bank Transfer</div>}
+            {isInternational && <div style={{ marginTop: '8px', background: 'rgba(255,255,255,0.15)', display: 'inline-block', padding: '4px 14px', borderRadius: '20px', fontSize: '12px', fontWeight: 600 }}>{[usdFee>0 && 'USD via Razorpay',inrFee>0 && 'INR via UPI / Bank Transfer'].filter(Boolean).join(' · ')}</div>}
           </div>
           <div style={{ maxWidth: '600px', margin: '0 auto', padding: '32px 24px' }}>
             <div style={{ background: 'white', borderRadius: '16px', padding: '32px', boxShadow: '0 4px 12px rgba(0,0,0,0.06)' }} data-testid="membership-payment-step">
@@ -396,12 +407,13 @@ export default function MembershipApplyPage() {
       <PublicNavbar />
       <div>
         <div style={{ background: '#0c3c60', padding: '180px 24px 40px', textAlign: 'center', color: 'white' }}>
-          <h1 style={{ fontFamily: 'Poppins, sans-serif', fontSize: 'clamp(22px,3vw,36px)', fontWeight: 800, marginBottom: '12px' }}>Apply for Membership</h1>
+          <h1 style={{ fontFamily: 'Poppins, sans-serif', fontSize: 'clamp(22px,3vw,36px)', fontWeight: 800, marginBottom: '12px' }}>{recovery ? 'Complete your membership' : 'Apply for Membership'}</h1>
           <p style={{ fontSize: '15px', opacity: 0.8, fontFamily: 'Inter, sans-serif' }}>Join the Indian Dairy Scientists and Entrepreneurs Association</p>
         </div>
 
         <div style={{ maxWidth: '820px', margin: '0 auto', padding: '40px 24px' }}>
-          {/* Membership Type Selection */}
+          {!recovery && <p style={{marginBottom:20}}><Link to="/upgrade">Resume payment, replace an ID, renew or upgrade membership</Link></p>}
+          {recovery && <p style={{marginBottom:20}}>Confirm your details and upload current documents. Your payment status will be preserved.</p>}
           {plansLoading ? (
             <div style={{ textAlign: 'center', padding: '30px', color: '#6b7280' }}><Loader2 size={24} className="animate-spin" style={{ margin: '0 auto 8px' }} /> Loading plans...</div>
           ) : (
@@ -442,7 +454,7 @@ export default function MembershipApplyPage() {
                 <Globe size={18} style={{ color: '#1e40af', flexShrink: 0 }} />
                 <div>
                   <div style={{ fontFamily: 'Poppins', fontWeight: 700, fontSize: '14px', color: '#1e40af' }}>International Delegate Registration</div>
-                  <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '2px' }}>Profile photo and identity proof (passport/ID) upload required. Pay in USD via Razorpay or in INR via UPI / Bank Transfer (where configured).</div>
+                  <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '2px' }}>Profile photo and identity proof (passport/ID) upload required. Available payment methods depend on the configured fees.</div>
                 </div>
               </div>
             )}
@@ -468,7 +480,7 @@ export default function MembershipApplyPage() {
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
                 <div className="form-group" style={{ margin: 0 }}>
                   <label className="form-label">Email *</label>
-                  <input type="email" name="email" value={form.email} onChange={handleChange} className="form-input" placeholder="your@email.com" required data-testid="apply-email" />
+                  <input type="email" readOnly={Boolean(recovery)} name="email" value={form.email} onChange={handleChange} className="form-input" placeholder="your@email.com" required data-testid="apply-email" />
                 </div>
                 <div className="form-group" style={{ margin: 0 }}>
                   <label className="form-label">Phone *</label>
@@ -648,7 +660,7 @@ export default function MembershipApplyPage() {
                   if (vm >= 12) return `${Math.round(vm / 12)} Year${vm >= 24 ? 's' : ''} Membership`;
                   return `${vm} Month${vm > 1 ? 's' : ''} Membership`;
                 })()}
-                {isInternational && <span style={{ display: 'block', marginTop: '4px', fontSize: '12px', color: '#6b7280' }}>Pay in USD via Razorpay or in INR via UPI / Bank Transfer (where configured).</span>}
+                {isInternational && <span style={{ display: 'block', marginTop: '4px', fontSize: '12px', color: '#6b7280' }}>Available payment methods depend on the configured fees.</span>}
                 <br /><span style={{ fontSize: '12px' }}>You will be directed to the payment page after submission.</span>
               </div>
 
@@ -672,7 +684,7 @@ export default function MembershipApplyPage() {
 
               <button type="submit" disabled={loading || plansLoading || !currentPlan || photoUploading || idProofUploading || collegeIdUploading || (tcContent && !tcAccepted)} className="btn-primary" data-testid="apply-submit-btn"
                 style={{ width: '100%', justifyContent: 'center', padding: '14px', fontSize: '15px', opacity: (tcContent && !tcAccepted) ? 0.5 : 1 }}>
-                {loading ? 'Submitting...' : 'Submit & Proceed to Payment'}
+                {loading ? 'Submitting...' : recovery ? 'Save details for review' : 'Submit & Proceed to Payment'}
               </button>
             </form>
           </div>
